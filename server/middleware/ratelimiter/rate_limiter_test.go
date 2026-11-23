@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -432,35 +431,16 @@ func TestRateLimiter_CacheHitAcceptsInfiniteLimiterWithZeroBurst(t *testing.T) {
 }
 
 // TestNewOptionsDefaultCache pins that the default in-memory cache is built only
-// when WithCache did not supply one: building and discarding it per middleware
-// would leave its background goroutines running forever. Not parallel, so no
-// other test's goroutines move the count while it runs.
+// when WithCache did not supply one.
 func TestNewOptionsDefaultCache(t *testing.T) {
-	const n = 20
-	build := func(opts ...Option) int {
-		before := runtime.NumGoroutine()
-		for range n {
-			NewRateLimiter(
-				func(httpx.Context) string { return "k" },
-				func(httpx.Context) (*rate.Limiter, time.Duration) { return rate.NewLimiter(rate.Inf, 0), 0 },
-				opts...,
-			)
-		}
-		// Let goroutines started by the constructors show up.
-		for range 50 {
-			runtime.Gosched()
-			time.Sleep(time.Millisecond)
-		}
-		return runtime.NumGoroutine() - before
-	}
-
 	t.Run("WithCache builds no default cache", func(t *testing.T) {
 		custom := &errCache{}
-		if grown := build(WithCache(custom)); grown >= n {
-			t.Fatalf("goroutines grew by %d over %d middlewares with WithCache, want no orphaned default cache", grown, n)
+		opts := newOptions(WithCache(custom))
+		if opts.defaultMap != nil {
+			t.Fatal("a default cache was built although WithCache supplied one")
 		}
-		if got := newOptions(WithCache(custom)).cache; got != cache.Cache[*rate.Limiter](custom) {
-			t.Fatalf("cache = %v, want the one passed to WithCache", got)
+		if opts.cache != cache.Cache[*rate.Limiter](custom) {
+			t.Fatalf("cache = %v, want the one passed to WithCache", opts.cache)
 		}
 	})
 
@@ -573,7 +553,6 @@ func TestNewRateLimiterDefaultMapCacheDeterministicAndTrims(t *testing.T) {
 		t.Fatalf("Count after maybeTrim = %d, want 0", got)
 	}
 
-	var created atomic.Int64
 	mw := NewRateLimiterByClientIP(time.Hour, 1, time.Minute)
 	for i := range 200 {
 		ip := fmt.Sprintf("192.0.2.%d", i)
@@ -585,9 +564,5 @@ func TestNewRateLimiterDefaultMapCacheDeterministicAndTrims(t *testing.T) {
 		if err := httpxmock.Run(req2, nil, mw); err == nil {
 			t.Fatalf("second immediate request for %s was not rate limited", ip)
 		}
-		created.Add(1)
-	}
-	if created.Load() != 200 {
-		t.Fatalf("checked %d keys, want 200", created.Load())
 	}
 }

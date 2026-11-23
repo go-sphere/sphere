@@ -33,7 +33,7 @@
 //     authenticates; GetSubject and GetRoles errors leave zero values.
 //   - Data stored under one UID type is invisible to readers using another.
 //
-// Sentinel errors carry an HTTP status and a Chinese user-facing message:
+// Sentinel errors carry an HTTP status and a English user-facing message:
 // [TokenNotFoundError], [NeedLoginError], and [MissingUIDError] are 401;
 // [PermissionError] is 403.
 package authorizer

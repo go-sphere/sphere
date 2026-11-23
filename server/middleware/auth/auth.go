@@ -2,7 +2,6 @@ package auth
 
 import (
 	"errors"
-	"net/http"
 	"strings"
 
 	"github.com/go-sphere/httpx"
@@ -158,8 +157,12 @@ func WithAbortOnError(abort bool) Option {
 	}
 }
 
+// unauthorizedError makes err a 401 unless it already carries an explicit
+// status, which is kept: a parser backed by a session store that fails with a
+// 500, or one that answers 403 for a suspended account, must not be reported to
+// the client as a bad credential.
 func unauthorizedError(err error) error {
-	if se, ok := errors.AsType[httpx.StatusError](err); ok && se.GetStatus() == http.StatusUnauthorized {
+	if _, ok := errors.AsType[httpx.StatusError](err); ok {
 		return err
 	}
 	if messageErr, ok := errors.AsType[httpx.MessageError](err); ok {
@@ -173,7 +176,8 @@ func unauthorizedError(err error) error {
 // For each request it loads the token (Authorization header by default), applies
 // the configured transform, calls parser.ParseToken with the request context,
 // and stores UID, Subject, and Roles. The request is rejected with a 401 error
-// (keeping the underlying error's user-facing message) when loading fails, the
+// (keeping the underlying error's user-facing message, and any explicit status
+// it already carries) when loading fails, the
 // token is empty (authorizer.TokenNotFoundError), parsing fails, or GetUID
 // fails or yields a zero UID (authorizer.MissingUIDError). GetSubject and
 // GetRoles errors leave those fields empty instead.

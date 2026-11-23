@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"strings"
 
 	"github.com/go-sphere/httpx"
@@ -129,10 +130,12 @@ func (g *JwtAuth[T]) parseToken(signedToken string) (T, error) {
 		}
 		return claims, nil
 	}
-	// Otherwise, verify signature and registered claims with MapClaims + WithJSONNumber
-	// first (using json.Decoder so forged payloads fail HMAC before trailing-byte checks),
-	// then unmarshal the single JSON payload directly into T.
-	if _, err := jwt.Parse(signedToken, g.keyFunc, jwt.WithExpirationRequired(), jwt.WithJSONNumber()); err != nil {
+	// Otherwise T is a pointer type. Verify the signature first, on a MapClaims
+	// view decoded with json.Decoder so a forged payload fails HMAC before the
+	// trailing-byte check, then unmarshal the single JSON payload directly into
+	// T and validate it through T's own jwt.Claims methods, which is what the
+	// branch above does for a value type.
+	if _, err := jwt.Parse(signedToken, g.keyFunc, jwt.WithoutClaimsValidation(), jwt.WithJSONNumber()); err != nil {
 		return claims, err
 	}
 	payload, err := decodeSingleJSONPayload(signedToken)
@@ -140,12 +143,14 @@ func (g *JwtAuth[T]) parseToken(signedToken string) (T, error) {
 		return claims, err
 	}
 	if err := json.Unmarshal(payload, &claims); err != nil {
-		return claims, err
+		return claims, fmt.Errorf("%w: could not JSON decode claim: %w", jwt.ErrTokenMalformed, err)
 	}
-	if validator, ok := any(claims).(jwt.ClaimsValidator); ok {
-		if err := validator.Validate(); err != nil {
-			return claims, fmt.Errorf("%w: %w", jwt.ErrTokenInvalidClaims, err)
-		}
+	// A JSON null payload leaves a pointer T nil, with no claims to validate.
+	if v := reflect.ValueOf(&claims).Elem(); (v.Kind() == reflect.Pointer || v.Kind() == reflect.Interface) && v.IsNil() {
+		return claims, fmt.Errorf("%w: %w", jwt.ErrTokenInvalidClaims, jwt.ErrTokenRequiredClaimMissing)
+	}
+	if err := jwt.NewValidator(jwt.WithExpirationRequired()).Validate(claims); err != nil {
+		return claims, fmt.Errorf("%w: %w", jwt.ErrTokenInvalidClaims, err)
 	}
 	return claims, nil
 }
@@ -160,7 +165,7 @@ func decodeSingleJSONPayload(signedToken string) ([]byte, error) {
 	if len(parts) != 3 {
 		return nil, fmt.Errorf("%w: payload is not a single JSON value", jwt.ErrTokenMalformed)
 	}
-	payload, err := base64.RawURLEncoding.DecodeString(strings.TrimRight(parts[1], "="))
+	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
 	if err != nil || !json.Valid(payload) {
 		return nil, fmt.Errorf("%w: payload is not a single JSON value", jwt.ErrTokenMalformed)
 	}

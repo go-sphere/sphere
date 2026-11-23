@@ -66,8 +66,8 @@ type Option func(*options)
 // The limiter is stored as a live in-process object and never round-trips
 // through serialization: rate.Limiter has no exported fields, so a codec-
 // backed cache (cache.NewCodecCache / NewJsonCache, e.g. over redis) stores
-// the JSON "{}" and every later request receives a zero limiter that answers
-// 429. Use the default in-process cache; across instances, keep one limiter
+// the JSON "{}" and every later request receives a zero limiter, which the
+// middleware rejects with HTTP 500. Use the default in-process cache; across instances, keep one limiter
 // per instance or share state with a serializable design of your own.
 func WithCache(cache cache.Cache[*rate.Limiter]) Option {
 	return func(opts *options) {
@@ -170,17 +170,18 @@ func NewRateLimiter(key func(httpx.Context) string, createLimiter func(httpx.Con
 				}
 				limiter = typed
 			}
-			// A JSON round-trip through a codec cache yields a zero limiter with
-			// both Limit and Burst zero; a legitimately configured limiter can
-			// have Burst()==0 alone (rate.Inf), so require both to be zero.
-			if limiter.Limit() == 0 && limiter.Burst() == 0 {
-				return httpx.InternalServerError(fmt.Errorf(
-					"ratelimiter: cache returned a zero limiter for key %q: "+
-						"rate.Limiter is not serializable, use an in-process cache",
-					k))
-			}
-			ok := limiter.Allow()
-			if !ok {
+			if !limiter.Allow() {
+				// A JSON round-trip through a codec cache yields a zero limiter with
+				// both Limit and Burst zero; a legitimately configured limiter can
+				// have Burst()==0 alone (rate.Inf), so require both to be zero. A
+				// zero limiter never allows, so it is only checked here, off the
+				// path of an allowed request: each accessor locks the limiter.
+				if limiter.Limit() == 0 && limiter.Burst() == 0 {
+					return httpx.InternalServerError(fmt.Errorf(
+						"ratelimiter: cache returned a zero limiter for key %q: "+
+							"rate.Limiter is not serializable, use an in-process cache",
+						k))
+				}
 				return httpx.NewWithStatus(http.StatusTooManyRequests, "rate limit exceeded")
 			}
 			return next(ctx)
@@ -195,6 +196,11 @@ func NewRateLimiter(key func(httpx.Context) string, createLimiter func(httpx.Con
 // every limit (for example time.Second/10 allows 10 requests per second on
 // average) and up to burst requests may pass at once. expire is the cache TTL
 // of each IP's limiter, as described on NewRateLimiter.
+//
+// The arguments are passed through as given: a non-positive limit means no
+// limit at all (rate.Every reports rate.Inf), a non-positive burst with a
+// positive limit rejects every request with 429, and a negative expire fails
+// every request with 500 because the cache rejects the TTL.
 //
 // The key is only as trustworthy as the engine's proxy configuration.
 // ClientIP is documented as best-effort and typically derives from

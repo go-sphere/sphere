@@ -136,11 +136,10 @@ func TestNewSelectorMiddleware(t *testing.T) {
 		if len(chain) != 2 {
 			t.Fatalf("got %d middlewares, want 2", len(chain))
 		}
+		// Composed as one chain, outermost first, so the order is the selector's
+		// to keep rather than the order of these calls.
 		next := &httpxmock.Handler{}
-		if err := httpxmock.Run(httpxmock.New(nil), next.Handle, chain[0]); err != nil {
-			t.Fatal(err)
-		}
-		if err := httpxmock.Run(httpxmock.New(nil), next.Handle, chain[1]); err != nil {
+		if err := httpxmock.Run(httpxmock.New(nil), next.Handle, chain...); err != nil {
 			t.Fatal(err)
 		}
 		if len(order) != 2 || order[0] != 1 || order[1] != 2 {
@@ -204,8 +203,26 @@ func TestSelectorNilGuards(t *testing.T) {
 	if err := httpxmock.Run(ctx, next.Handle, mws[0]); err != nil {
 		t.Fatalf("Run error = %v", err)
 	}
-	if ran != 0 || !next.Called() {
-		t.Fatalf("ran=%d called=%v, want 0/true", ran, next.Called())
+	if ran != 1 || !next.Called() {
+		t.Fatalf("ran=%d called=%v, want 1/true: a nil matcher matches every request", ran, next.Called())
+	}
+}
+
+// TestNilMatchFuncMatchesEveryRequest pins that an unassigned MatchFunc, which
+// is a non-nil interface that answers false, is treated like a nil matcher by
+// the wrapper: the wrapped middleware (typically authentication) still runs.
+func TestNilMatchFuncMatchesEveryRequest(t *testing.T) {
+	t.Parallel()
+
+	var unassigned MatchFunc
+	var ran int
+	mws := NewSelectorMiddleware(unassigned, counting(&ran))
+	next := &httpxmock.Handler{}
+	if err := httpxmock.Run(httpxmock.New(nil), next.Handle, mws...); err != nil {
+		t.Fatalf("Run error = %v", err)
+	}
+	if ran != 1 || !next.Called() {
+		t.Fatalf("ran=%d called=%v, want 1/true", ran, next.Called())
 	}
 }
 

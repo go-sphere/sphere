@@ -261,6 +261,33 @@ func TestZeroValueStopDoesNotPanic(t *testing.T) {
 	}
 }
 
+// TestContextCanceledStartStopsRecording pins that a Start that returns because
+// its context ended also stops the middleware from recording. Only Stop used to,
+// so a caller running Start with its own context kept filling a tracker that
+// nothing swept any more.
+func TestContextCanceledStartStopsRecording(t *testing.T) {
+	o := NewOnline()
+	ctx, cancel := context.WithCancel(t.Context())
+	started := make(chan error, 1)
+	go func() { started <- o.Start(ctx) }()
+	cancel()
+	if err := <-started; !errors.Is(err, context.Canceled) {
+		t.Fatalf("Start = %v, want context.Canceled", err)
+	}
+
+	next := &httpxmock.Handler{}
+	mw := o.Middleware(func(c httpx.Context) string { return c.Header("X-User-ID") }, time.Minute)
+	if err := httpxmock.Run(headerContext("X-User-ID", "u1"), next.Handle, mw); err != nil {
+		t.Fatalf("Middleware = %v", err)
+	}
+	if !next.Called() {
+		t.Fatal("the chain did not continue")
+	}
+	if got := o.OnlineCount(); got != 0 {
+		t.Fatalf("OnlineCount = %d after a cancelled Start, want 0", got)
+	}
+}
+
 func TestNilOnlineAndPostStopMiddleware(t *testing.T) {
 	var nilOnline *Online
 	if nilOnline.OnlineCount() != 0 {

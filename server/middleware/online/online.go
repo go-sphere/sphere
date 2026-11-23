@@ -129,8 +129,9 @@ func (l *Online) Identifier() string {
 // key under the cache's write lock — off the request path.
 //
 // Start blocks until ctx is canceled (returning ctx.Err()) or Stop is called
-// (returning nil). After Stop, Start returns nil immediately, so a tracker
-// cannot be restarted.
+// (returning nil). Either ends the tracker: the middleware stops recording,
+// since nothing reclaims expired keys any more, and Start returns nil
+// immediately afterwards, so a tracker cannot be restarted.
 func (l *Online) Start(ctx context.Context) error {
 	if l == nil || l.trimInterval <= 0 || l.done == nil || l.cache == nil {
 		return ErrNotInitialized
@@ -143,6 +144,9 @@ func (l *Online) Start(ctx context.Context) error {
 	for {
 		select {
 		case <-ctx.Done():
+			// Nothing sweeps from here on, so the middleware must stop
+			// recording as well, or its keys would accumulate for good.
+			l.stopOnce.Do(func() { close(l.done) })
 			return ctx.Err()
 		case <-l.done:
 			return nil
@@ -154,8 +158,8 @@ func (l *Online) Start(ctx context.Context) error {
 
 // Stop ends the periodic sweep. It is idempotent, always returns nil, and may be
 // called before Start or on a zero-value Online, whose Start already failed.
-// Tracked keys stay readable after Stop, but expired keys are no longer
-// reclaimed.
+// The middleware stops recording keys, and tracked keys stay readable after
+// Stop, but expired keys are no longer reclaimed.
 func (l *Online) Stop(ctx context.Context) error {
 	if l == nil || l.done == nil {
 		// Zero value: Start returned ErrNotInitialized, so there is no sweep

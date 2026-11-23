@@ -83,12 +83,21 @@ func NewLogicalAndMatcher(matchers ...Matcher) Matcher {
 
 // NewSelectorMiddleware returns one wrapper per input middleware: each wrapper
 // runs the inner middleware only when matcher.Match is true, and otherwise
-// continues the chain directly. Each wrapper evaluates matcher independently,
+// continues the chain directly. A nil matcher (including a nil MatchFunc)
+// matches every request, so a matcher that was never assigned cannot silently
+// switch the wrapped middleware (typically authentication) off. A matcher that
+// is built from a nil one, such as NewLogicalNotMatcher(nil), answers false as
+// usual. Each wrapper evaluates matcher independently,
 // so matcher runs once per wrapped middleware per request. Pass the result to
 // Use with the spread operator:
 //
 //	router.Use(selector.NewSelectorMiddleware(matcher, authMiddleware, permissionMiddleware)...)
 func NewSelectorMiddleware(matcher Matcher, middlewares ...httpx.Middleware) []httpx.Middleware {
+	// A nil MatchFunc is a non-nil interface that answers false; for the
+	// wrapper it is as unassigned as an untyped nil.
+	if f, ok := matcher.(MatchFunc); ok && f == nil {
+		matcher = nil
+	}
 	val := make([]httpx.Middleware, 0, len(middlewares))
 	for _, m := range middlewares {
 		if m == nil {
@@ -99,7 +108,7 @@ func NewSelectorMiddleware(matcher Matcher, middlewares ...httpx.Middleware) []h
 			// match.
 			matched := m(next)
 			return func(ctx httpx.Context) error {
-				if matcher != nil && matcher.Match(ctx) {
+				if matcher == nil || matcher.Match(ctx) {
 					return matched(ctx)
 				}
 				return next(ctx)

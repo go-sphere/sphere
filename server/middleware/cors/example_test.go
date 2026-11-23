@@ -52,8 +52,8 @@ func ExampleNewCORS() {
 	send(http.MethodGet, "https://evil.test")
 	// Output:
 	// OPTIONS https://app.example.com -> 204 allow-origin="https://app.example.com" max-age="600"
-	// GET https://app.example.com -> 200 allow-origin="https://app.example.com" max-age="600"
-	// GET https://evil.test -> 200 allow-origin="" max-age="600"
+	// GET https://app.example.com -> 200 allow-origin="https://app.example.com" max-age=""
+	// GET https://evil.test -> 200 allow-origin="" max-age=""
 }
 
 func ExampleNewCORS_wildcardWithCredentials() {

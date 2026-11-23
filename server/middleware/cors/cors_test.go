@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -47,7 +48,7 @@ func TestResolveOriginWildcard(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			cfg := &config{allowOrigins: tt.allowOrigins}
+			cfg := newConfig(WithAllowOrigins(tt.allowOrigins...))
 			got := cfg.resolveOrigin(tt.request)
 			if got != tt.want {
 				t.Fatalf("resolveOrigin(%q) = %q, want %q", tt.request, got, tt.want)
@@ -62,12 +63,15 @@ func TestResolveOriginWildcard(t *testing.T) {
 // responses with the victim's cookies.
 func TestResolveOriginWildcardNeverReflects(t *testing.T) {
 	t.Parallel()
-	cfg := &config{allowOrigins: []string{"*"}}
-
-	for _, credentials := range []bool{false, true} {
-		cfg.allowCredentials = credentials
-		if got := cfg.resolveOrigin("https://evil.example"); got != "*" {
-			t.Fatalf("resolveOrigin(credentials=%v) = %q, want %q", credentials, got, "*")
+	// A concrete entry listed before "*" must not be echoed either: the
+	// response would then depend on Origin while carrying no Vary: Origin, and
+	// a shared cache would replay one origin's answer to another.
+	for _, origins := range [][]string{{"*"}, {"https://a.example", "*"}, {"*", "https://a.example"}} {
+		cfg := newConfig(WithAllowOrigins(origins...))
+		for _, request := range []string{"https://evil.example", "https://a.example", ""} {
+			if got := cfg.resolveOrigin(request); got != "*" {
+				t.Fatalf("origins %v: resolveOrigin(%q) = %q, want %q", origins, request, got, "*")
+			}
 		}
 	}
 }
@@ -143,11 +147,12 @@ func TestCORS_OptionsPreflight(t *testing.T) {
 	if got := ctx.ResponseHeader("Access-Control-Allow-Headers"); got != "X-Custom-Header,Authorization" {
 		t.Fatalf("Allow-Headers = %q, want X-Custom-Header,Authorization", got)
 	}
-	if got := ctx.ResponseHeader("Access-Control-Expose-Headers"); got != "X-Exposed-1,X-Exposed-2" {
-		t.Fatalf("Expose-Headers = %q, want X-Exposed-1,X-Exposed-2", got)
-	}
 	if got := ctx.ResponseHeader("Access-Control-Max-Age"); got != "600" {
 		t.Fatalf("Max-Age = %q, want 600", got)
+	}
+	// Expose-Headers is read from the actual response, not the preflight.
+	if got := ctx.ResponseHeader("Access-Control-Expose-Headers"); got != "" {
+		t.Fatalf("Expose-Headers = %q on a preflight, want none", got)
 	}
 }
 
@@ -185,8 +190,77 @@ func TestCORS_ActualGetRequest(t *testing.T) {
 	if got := ctx.ResponseHeader("Access-Control-Expose-Headers"); got != "X-Trace-Id" {
 		t.Fatalf("Expose-Headers = %q, want X-Trace-Id", got)
 	}
-	if got := ctx.ResponseHeader("Access-Control-Allow-Methods"); got != "GET,POST" {
-		t.Fatalf("Allow-Methods = %q, want GET,POST", got)
+	// Methods, request headers and max age belong to the preflight response.
+	for _, name := range []string{"Access-Control-Allow-Methods", "Access-Control-Allow-Headers", "Access-Control-Max-Age"} {
+		if got := ctx.ResponseHeader(name); got != "" {
+			t.Fatalf("%s = %q on an actual request, want none", name, got)
+		}
+	}
+}
+
+// TestCORS_NoOriginGetsNoCORSHeaders pins that a request whose origin is not
+// allowed, or that carries none, gets only Vary. The headers used to go on every
+// response, about a hundred bytes each for same-origin traffic.
+func TestCORS_NoOriginGetsNoCORSHeaders(t *testing.T) {
+	t.Parallel()
+
+	mw, err := NewCORS(WithAllowOrigins("https://example.com"), WithExposeHeaders("X-Trace-Id"), WithMaxAge(time.Minute))
+	if err != nil {
+		t.Fatalf("NewCORS: %v", err)
+	}
+	for name, headers := range map[string]map[string]string{
+		"no origin":       {},
+		"unlisted origin": {"Origin": "https://evil.test"},
+	} {
+		for _, method := range []string{http.MethodGet, http.MethodOptions} {
+			ctx := newRequestContext(method, headers)
+			next := &httpxmock.Handler{}
+			if err := httpxmock.Run(ctx, next.Handle, mw); err != nil {
+				t.Fatalf("Run: %v", err)
+			}
+			for key := range ctx.ResponseHeaders() {
+				if strings.HasPrefix(key, "Access-Control-") {
+					t.Errorf("%s %s: unexpected %s header", name, method, key)
+				}
+			}
+			if got := ctx.ResponseHeader("Vary"); got != "Origin" {
+				t.Errorf("%s %s: Vary = %q, want Origin", name, method, got)
+			}
+		}
+	}
+}
+
+// TestCORS_OriginListBoundaries pins three boundary cases of the allow list: a
+// sub-second max age is omitted (it truncated to "0", which disables preflight
+// caching), an entry with a trailing slash still matches, and a wildcard that
+// runs into the next label is unbounded with credentials.
+func TestCORS_OriginListBoundaries(t *testing.T) {
+	t.Parallel()
+
+	mw, err := NewCORS(WithAllowOrigins("https://a.example/"), WithMaxAge(500*time.Millisecond))
+	if err != nil {
+		t.Fatalf("NewCORS: %v", err)
+	}
+	ctx := newRequestContext(http.MethodOptions, map[string]string{"Origin": "https://a.example"})
+	if err := httpxmock.Run(ctx, (&httpxmock.Handler{}).Handle, mw); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if got := ctx.ResponseHeader("Access-Control-Allow-Origin"); got != "https://a.example" {
+		t.Errorf("entry with a trailing slash: Allow-Origin = %q, want it to match", got)
+	}
+	if got := ctx.ResponseHeader("Access-Control-Max-Age"); got != "" {
+		t.Errorf("sub-second max age: Max-Age = %q, want the header omitted", got)
+	}
+
+	for _, pattern := range []string{"https://*example.com", "https://*evil-example.org"} {
+		if _, err := NewCORS(WithAllowOrigins(pattern), WithAllowCredentials(true)); !errors.Is(err, ErrWildcardWithCredentials) {
+			t.Errorf("NewCORS(%q, credentials) err = %v, want ErrWildcardWithCredentials", pattern, err)
+		}
+	}
+	for _, pattern := range []string{"https://*-staging.example.com", "https://api-*.example.com"} {
+		if _, err := NewCORS(WithAllowOrigins(pattern), WithAllowCredentials(true)); err != nil {
+			t.Errorf("NewCORS(%q, credentials) err = %v, want it accepted", pattern, err)
+		}
 	}
 }
 

@@ -268,6 +268,25 @@ func TestAuthLoaderErrorWithoutAbortSkipsParser(t *testing.T) {
 	}
 }
 
+// TestUnauthorizedErrorKeepsExplicitStatus pins that only errors without a
+// status of their own become 401. A session store that is down answers with its
+// own 500, and a suspended account with its own 403; neither is a bad token.
+func TestUnauthorizedErrorKeepsExplicitStatus(t *testing.T) {
+	for name, tc := range map[string]struct {
+		err  error
+		want int32
+	}{
+		"500 from the parser": {httpx.InternalServerError(errors.New("redis: connection refused")), http.StatusInternalServerError},
+		"403 from the parser": {httpx.NewWithStatus(http.StatusForbidden, "account suspended"), http.StatusForbidden},
+		"plain error":         {errors.New("bad token"), http.StatusUnauthorized},
+	} {
+		_, status, _ := httpx.ParseError(unauthorizedError(tc.err))
+		if status != tc.want {
+			t.Errorf("%s: status = %d, want %d", name, status, tc.want)
+		}
+	}
+}
+
 func TestBareBearerAndNoDouble401Wrap(t *testing.T) {
 	t.Parallel()
 

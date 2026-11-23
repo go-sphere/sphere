@@ -23,8 +23,9 @@ type Option func(*config)
 // other entry is compared with the origin's host (including port). Matching is
 // case-insensitive, and "*" inside an entry matches any run of characters, as
 // in "https://*.example.com". A matching origin is echoed in
-// Access-Control-Allow-Origin. The default is no origins. A later call replaces
-// the list.
+// Access-Control-Allow-Origin. A list that contains a bare "*" answers every
+// request with the literal "*", whatever else it lists. The default is no
+// origins. A later call replaces the list.
 func WithAllowOrigins(origins ...string) Option {
 	return func(cfg *config) {
 		cfg.allowOrigins = slices.Clone(origins)
@@ -77,7 +78,9 @@ func WithMaxAge(ttl time.Duration) Option {
 // request Origin on an unbounded wildcard pattern ("*", "**", "https://*",
 // "*://*", "*:*", "*.*") turns the middleware into an allow-any-origin-with-cookies
 // policy. List explicit origins or constrain the wildcard to a concrete host
-// such as "https://*.example.com" or "http://localhost:*".
+// such as "https://*.example.com" or "http://localhost:*". A wildcard that runs
+// into the label after it ("https://*example.com") is unbounded too, because it
+// also matches "evilexample.com".
 var ErrWildcardWithCredentials = errors.New("cors: \"*\" cannot be combined with AllowCredentials; list explicit origins")
 
 // NewCORS creates an httpx middleware that applies configurable CORS headers.
@@ -138,7 +141,11 @@ type config struct {
 	allowCredentials bool
 	maxAge           time.Duration
 
-	compiledOrigins    []compiledOrigin
+	compiledOrigins []compiledOrigin
+	// anyOrigin is set when a bare "*" is listed. Per-origin wildcard patterns
+	// ("https://*.example.com") do not set it: those resolve to the matched
+	// request origin, which is a valid credentialed response.
+	anyOrigin          bool
 	allowMethodsValue  string
 	allowHeadersValue  string
 	exposeHeadersValue string
@@ -171,6 +178,11 @@ func newConfig(options ...Option) *config {
 }
 
 func compileOrigin(allowed string) compiledOrigin {
+	// A request origin never ends in "/", so an entry written with one (a URL
+	// copied from a browser bar) could not match anything.
+	if allowed != "/" {
+		allowed = strings.TrimRight(allowed, "/")
+	}
 	return compiledOrigin{
 		raw:         allowed,
 		lower:       strings.ToLower(allowed),
@@ -184,6 +196,7 @@ func (c *config) compile() {
 	for i, origin := range c.allowOrigins {
 		c.compiledOrigins[i] = compileOrigin(origin)
 	}
+	c.anyOrigin = slices.Contains(c.allowOrigins, "*")
 	if len(c.allowMethods) == 0 {
 		c.allowMethods = []string{http.MethodOptions}
 	}
@@ -196,27 +209,41 @@ func (c *config) compile() {
 	if c.hasExposeHeaders {
 		c.exposeHeadersValue = strings.Join(c.exposeHeaders, ",")
 	}
-	if c.maxAge > 0 {
-		seconds := c.maxAge / time.Second
+	// Whole seconds: a sub-second value would truncate to "0", which tells
+	// browsers not to cache the preflight at all, so it omits the header.
+	if seconds := c.maxAge / time.Second; seconds > 0 {
 		c.maxAgeValue = strconv.FormatInt(int64(seconds), 10)
 		c.hasMaxAge = true
 	}
 }
 
+// apply sets the CORS headers for one request and reports whether it is a
+// preflight. A request whose origin is not allowed gets no CORS headers except
+// Vary: their absence is the refusal. The preflight-only headers (methods,
+// request headers, max age) go on OPTIONS responses and Expose-Headers on the
+// actual response, which is where a browser reads each.
 func (c *config) apply(method, origin, reqHeaders string, setHeader func(string, string)) bool {
 	allowedOrigin := c.resolveOrigin(origin)
-	if !c.hasWildcardOrigin() {
+	preflight := method == http.MethodOptions
+	if !c.anyOrigin {
 		// Vary must be set even when the origin misses or is absent: the
 		// response for this URL still varies on Origin, and a shared cache
 		// that stores a CORS-header-less variant would replay it to an
 		// allowed origin, breaking CORS for legitimate clients.
 		setHeader("Vary", "Origin")
 	}
-	if allowedOrigin != "" {
-		setHeader("Access-Control-Allow-Origin", allowedOrigin)
-		if c.allowCredentials {
-			setHeader("Access-Control-Allow-Credentials", "true")
+	if allowedOrigin == "" {
+		return preflight
+	}
+	setHeader("Access-Control-Allow-Origin", allowedOrigin)
+	if c.allowCredentials {
+		setHeader("Access-Control-Allow-Credentials", "true")
+	}
+	if !preflight {
+		if c.hasExposeHeaders {
+			setHeader("Access-Control-Expose-Headers", c.exposeHeadersValue)
 		}
+		return false
 	}
 	setHeader("Access-Control-Allow-Methods", c.allowMethodsValue)
 	if c.hasAllowHeaders {
@@ -227,20 +254,10 @@ func (c *config) apply(method, origin, reqHeaders string, setHeader func(string,
 	} else {
 		setHeader("Access-Control-Allow-Headers", defaultAllowHeaders)
 	}
-	if c.hasExposeHeaders {
-		setHeader("Access-Control-Expose-Headers", c.exposeHeadersValue)
-	}
 	if c.hasMaxAge {
 		setHeader("Access-Control-Max-Age", c.maxAgeValue)
 	}
-	return method == http.MethodOptions
-}
-
-// hasWildcardOrigin reports whether a bare "*" is configured. Per-origin
-// wildcard patterns ("https://*.example.com") are not affected: those resolve to
-// the matched request origin, which is a valid credentialed response.
-func (c *config) hasWildcardOrigin() bool {
-	return slices.Contains(c.allowOrigins, "*")
+	return true
 }
 
 // hasUnboundedWildcardOrigin reports whether any configured origin contains a
@@ -278,6 +295,18 @@ func isUnboundedWildcardOrigin(allowed string) bool {
 	if host == "" {
 		return true
 	}
+	// A wildcard glued to the label after it ("*example.com") matches
+	// "evilexample.com": the dot that anchors the pattern to a domain is
+	// consumed by the wildcard's own label, so what remains must still name a
+	// domain of its own (two labels) to be bounded.
+	if star := strings.LastIndexByte(host, '*'); star >= 0 {
+		if tail := host[star+1:]; tail != "" && tail[0] != '.' {
+			_, remainder, hasDot := strings.Cut(tail, ".")
+			if !hasDot || !strings.Contains(strings.Trim(remainder, "."), ".") {
+				return true
+			}
+		}
+	}
 	for label := range strings.SplitSeq(host, ".") {
 		if label != "" && !strings.Contains(label, "*") {
 			return false
@@ -287,26 +316,19 @@ func isUnboundedWildcardOrigin(allowed string) bool {
 }
 
 func (c *config) resolveOrigin(requestOrigin string) string {
+	if c.anyOrigin {
+		// Always the literal wildcard, before any other entry is tried: NewCORS
+		// rejects "*" together with credentials, so there is no case left where
+		// reflecting the request origin would be correct, and a response that
+		// echoed some origins would vary on Origin while apply sends no Vary.
+		return "*"
+	}
 	lowerOrigin, lowerHost, validOrigin := parseOrigin(requestOrigin)
-	if len(c.compiledOrigins) > 0 {
-		for _, allowed := range c.compiledOrigins {
-			if allowed.raw == "*" {
-				// Always the literal wildcard: NewCORS rejects "*" together with
-				// credentials, so there is no case left where reflecting the request
-				// origin would be correct.
-				return "*"
-			}
-			if validOrigin && matchCompiledOrigin(lowerOrigin, lowerHost, allowed) {
-				return requestOrigin
-			}
-		}
+	if !validOrigin {
 		return ""
 	}
-	for _, allowed := range c.allowOrigins {
-		if allowed == "*" {
-			return "*"
-		}
-		if validOrigin && matchCompiledOrigin(lowerOrigin, lowerHost, compileOrigin(allowed)) {
+	for _, allowed := range c.compiledOrigins {
+		if matchCompiledOrigin(lowerOrigin, lowerHost, allowed) {
 			return requestOrigin
 		}
 	}

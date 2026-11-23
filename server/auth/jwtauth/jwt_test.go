@@ -411,7 +411,7 @@ func TestJwtAuth_ParseErrorsAreUnauthorized(t *testing.T) {
 		})
 	}
 
-	// The jwt.MapClaims path, where *T is not a jwt.Claims.
+	// jwt.MapClaims: a value type whose pointer is a jwt.Claims too.
 	mapAuth := NewJwtAuth[jwt.MapClaims]("secret")
 	_, err = mapAuth.ParseToken(ctx, expired)
 	if _, status, _ := httpx.ParseError(err); !errors.Is(err, jwt.ErrTokenExpired) || status != http.StatusUnauthorized {
@@ -452,6 +452,74 @@ func TestJwtAuth_RejectsTrailingBytesAfterPayload(t *testing.T) {
 		}
 		if _, err := valueAuth.ParseToken(ctx, token); !errors.Is(err, jwt.ErrTokenMalformed) {
 			t.Errorf("value claims accepted payload %q: err = %v", payload, err)
+		}
+	}
+}
+
+// altExpiryClaims keeps its expiry under a non-standard name and exposes it
+// through GetExpirationTime, the way jwt.Claims lets a type do.
+type altExpiryClaims struct {
+	Expires int64 `json:"expires"`
+}
+
+func (c altExpiryClaims) GetExpirationTime() (*jwt.NumericDate, error) {
+	if c.Expires == 0 {
+		return nil, nil
+	}
+	return jwt.NewNumericDate(time.Unix(c.Expires, 0)), nil
+}
+func (altExpiryClaims) GetIssuedAt() (*jwt.NumericDate, error)  { return nil, nil }
+func (altExpiryClaims) GetNotBefore() (*jwt.NumericDate, error) { return nil, nil }
+func (altExpiryClaims) GetIssuer() (string, error)              { return "", nil }
+func (altExpiryClaims) GetSubject() (string, error)             { return "", nil }
+func (altExpiryClaims) GetAudience() (jwt.ClaimStrings, error)  { return nil, nil }
+
+// TestJwtAuth_PointerClaimsValidateThroughTheirOwnMethods pins that a claims
+// type is validated the same way whether it is used by value or by pointer.
+// The pointer path used to check the registered claims on a generic map view
+// of the payload, so it ignored the type's own jwt.Claims methods: it rejected
+// a valid token for lacking a literal "exp", and accepted one the type itself
+// reports as expired when the payload also carried a future "exp".
+func TestJwtAuth_PointerClaimsValidateThroughTheirOwnMethods(t *testing.T) {
+	t.Parallel()
+
+	const secret = "secret"
+	enc := base64.RawURLEncoding.EncodeToString
+	signed := func(payload string) string {
+		signingInput := enc([]byte(`{"alg":"HS256","typ":"JWT"}`)) + "." + enc([]byte(payload))
+		sig, err := jwt.SigningMethodHS256.Sign(signingInput, []byte(secret))
+		if err != nil {
+			t.Fatalf("Sign: %v", err)
+		}
+		return signingInput + "." + enc(sig)
+	}
+	past := time.Now().Add(-time.Hour).Unix()
+	future := time.Now().Add(time.Hour).Unix()
+
+	ctx := context.Background()
+	valueAuth := NewJwtAuth[altExpiryClaims](secret)
+	pointerAuth := NewJwtAuth[*altExpiryClaims](secret)
+
+	cases := map[string]struct {
+		payload string
+		want    error
+	}{
+		"valid":                 {fmt.Sprintf(`{"expires":%d}`, future), nil},
+		"expired":               {fmt.Sprintf(`{"expires":%d}`, past), jwt.ErrTokenExpired},
+		"expired, stray exp":    {fmt.Sprintf(`{"expires":%d,"exp":%d}`, past, future), jwt.ErrTokenExpired},
+		"no expiry":             {`{}`, jwt.ErrTokenRequiredClaimMissing},
+		"null payload":          {`null`, jwt.ErrTokenRequiredClaimMissing},
+		"wrongly typed expires": {`{"expires":"soon"}`, jwt.ErrTokenMalformed},
+	}
+	for name, tc := range cases {
+		token := signed(tc.payload)
+		_, valueErr := valueAuth.ParseToken(ctx, token)
+		_, pointerErr := pointerAuth.ParseToken(ctx, token)
+		if !errors.Is(valueErr, tc.want) {
+			t.Errorf("%s: value claims err = %v, want %v", name, valueErr, tc.want)
+		}
+		if !errors.Is(pointerErr, tc.want) {
+			t.Errorf("%s: pointer claims err = %v, want %v", name, pointerErr, tc.want)
 		}
 	}
 }
