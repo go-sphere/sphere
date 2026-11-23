@@ -3,6 +3,7 @@ package httpz
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"sync/atomic"
 
@@ -72,7 +73,6 @@ func ParseError(err error) (code int32, status int32, message string) {
 }
 
 // SetDefaultErrorParser sets the global error parser function for the package.
-// This parser will be used by AbortWithJsonError when no specific parser is provided.
 // A nil parser is ignored, leaving the current one in place. The parser
 // replaces ParseError entirely; fall back to ParseError for unhandled errors.
 // The parser is process-wide and swapped atomically, so it is safe to call
@@ -86,12 +86,12 @@ func SetDefaultErrorParser(parser ErrorParser) {
 }
 
 // SetDebugMode controls whether raw error details are exposed to clients.
-// When disabled (the default), the ErrorResponse.Error field is left empty and
-// ErrorResponse.Message is replaced by the generic status text unless the error
-// carries an explicit user-facing message, so that unclassified error strings
-// and panic details are not leaked to callers. Enable it only in development to
-// include err.Error() in responses. The setting is process-wide and safe for
-// concurrent use.
+// When disabled (the default), the ErrorResponse.Error field is left empty, so
+// that unclassified error strings and panic details are not leaked to callers.
+// Enable it only in development to include err.Error() in responses.
+// ErrorResponse.Message is the same in both modes: the error's explicit
+// user-facing message, or the generic status text. The setting is process-wide
+// and safe for concurrent use.
 func SetDebugMode(enabled bool) {
 	debugMode.Store(enabled)
 }
@@ -108,6 +108,12 @@ func DebugMode() bool {
 // When ctx.Committed reports true, the status and part of the body are on the
 // wire, so AbortWithJsonError only logs err at Warn level and writes nothing;
 // a second document would be appended to the body that was sent.
+//
+// When the request context's deadline has passed, err is treated as a timeout
+// whatever the handler's last call happened to return: it is wrapped so
+// errors.Is(err, context.DeadlineExceeded) holds, which ParseError maps to 504
+// unless err carries an explicit status. The rendered error is kept on ctx for
+// AbortedError.
 //
 // Its signature matches httpx.ErrorHandler, so it can be installed as an
 // engine's error handler (for example stdx.WithErrorHandler) to render errors
@@ -130,9 +136,26 @@ func AbortWithJsonError(ctx httpx.Context, err error) {
 		})
 		return
 	}
-	ctx.Set("sphere.httpz.aborted_error", err)
+	if errors.Is(ctx.Context().Err(), context.DeadlineExceeded) && !errors.Is(err, context.DeadlineExceeded) {
+		err = fmt.Errorf("%w: %w", context.DeadlineExceeded, err)
+	}
+	ctx.Set(abortedErrorKey, err)
 	status, resp := buildErrorResponse(err)
 	_ = ctx.JSON(status, resp)
+}
+
+// abortedErrorKey is the request state key AbortWithJsonError stores its error
+// under.
+const abortedErrorKey = "sphere.httpz.aborted_error"
+
+// AbortedError returns the error AbortWithJsonError rendered for this request,
+// or nil when it rendered none. WithJson, WithText, WithRecover and the other
+// handler wrappers render a handler's error themselves and return nil to the
+// chain, so this is how middleware that logs or meters a request learns that
+// the handler failed, and why.
+func AbortedError(ctx httpx.Context) error {
+	err, _ := Value[error](ctx, abortedErrorKey)
+	return err
 }
 
 // ErrorStatus reports the HTTP status AbortWithJsonError writes for err: the

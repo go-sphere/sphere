@@ -142,9 +142,86 @@ func TestLogSuccess(t *testing.T) {
 	}
 }
 
-// TestLogChainError pins that an error returned by the rest of the chain is
-// logged with Error with the same request fields plus the chain error, and
-// that the error is still returned to the caller. The handler only sets
+// TestLogCarriesHandledError pins that the cause of a request an httpz wrapper
+// failed is recorded. The wrapper renders the error and returns nil, so the
+// chain looks successful; the entry is Error because the status is 500, and
+// without the error attr the cause appeared in no log at all.
+func TestLogCarriesHandledError(t *testing.T) {
+	t.Parallel()
+
+	rec := &recordingLogger{}
+	ctx := accessRequest(t.Context())
+	cause := errors.New("pq: connection refused")
+	next := httpz.WithJson(func(httpx.Context) (int, error) { return 0, cause })
+
+	if err := httpxmock.Run(ctx, next, Log(rec)); err != nil {
+		t.Fatalf("Log: %v", err)
+	}
+	if len(rec.entries) != 1 {
+		t.Fatalf("entries = %d, want 1", len(rec.entries))
+	}
+	got := rec.entries[0]
+	if got.level != log.LevelError {
+		t.Errorf("level = %v, want LevelError for a 500", got.level)
+	}
+	assertAccessAttrs(t, got.attrs, http.StatusInternalServerError)
+	if errVal := requireAttr(t, got.attrs, "error").Any(); errVal != cause {
+		t.Errorf("error attr = %#v, want the handler's error", errVal)
+	}
+}
+
+// TestLogLevelFollowsStatus pins that the entry's level is decided by the
+// status the client receives, not by whether the chain returned an error: a
+// 4xx is Info however it came about, a 5xx is Error, and an error stays the
+// error attr in both.
+func TestLogLevelFollowsStatus(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		next      httpx.Handler
+		wantLevel log.Level
+		wantErr   bool
+	}{
+		"404 returned by the chain": {
+			next:      func(httpx.Context) error { return httpx.NewNotFoundError("gone") },
+			wantLevel: log.LevelInfo,
+			wantErr:   true,
+		},
+		"401 rendered by a wrapper": {
+			next: httpz.WithJson(func(httpx.Context) (int, error) {
+				return 0, httpx.UnauthorizedError(errors.New("no token"))
+			}),
+			wantLevel: log.LevelInfo,
+			wantErr:   true,
+		},
+		"500 returned by the chain": {
+			next:      func(httpx.Context) error { return errors.New("boom") },
+			wantLevel: log.LevelError,
+			wantErr:   true,
+		},
+		"200": {
+			next:      func(c httpx.Context) error { c.Status(http.StatusOK); return nil },
+			wantLevel: log.LevelInfo,
+		},
+	} {
+		rec := &recordingLogger{}
+		_ = httpxmock.Run(accessRequest(t.Context()), tc.next, Log(rec))
+		if len(rec.entries) != 1 {
+			t.Fatalf("%s: entries = %d, want 1", name, len(rec.entries))
+		}
+		got := rec.entries[0]
+		if got.level != tc.wantLevel {
+			t.Errorf("%s: level = %v, want %v", name, got.level, tc.wantLevel)
+		}
+		if hasAttr(got.attrs, "error") != tc.wantErr {
+			t.Errorf("%s: error attr present = %v, want %v", name, hasAttr(got.attrs, "error"), tc.wantErr)
+		}
+	}
+}
+
+// TestLogChainError pins that an error returned by the rest of the chain that
+// resolves to a 5xx is logged with Error with the same request fields plus the
+// chain error, and that the error is still returned to the caller. The handler only sets
 // Status(400) without writing a response, so the engine renders the error
 // later with httpz.ErrorStatus (500 for an unclassified error); that is the
 // status the client sees and therefore the one logged.

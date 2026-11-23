@@ -75,7 +75,12 @@ func NewTracing(opts ...Option) httpx.Middleware {
 			if cfg.scheme != "" {
 				attrs = append(attrs, schemeAttr(cfg.scheme))
 			}
+			// The span name carries a known method only; an unknown one is "HTTP",
+			// as the HTTP semantic conventions require.
 			name := method
+			if orig != "" {
+				name = "HTTP"
+			}
 			if route != "" {
 				name += " " + route
 				attrs = append(attrs, routeAttr(route))

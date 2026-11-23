@@ -94,15 +94,12 @@ func TestStatusMapping(t *testing.T) {
 		{"/forbidden", 403, codes.Unset, 0},
 		{"/boom", 500, codes.Error, 1},
 		{"/committed", 200, codes.Unset, 0},
-		{"/with", 500, codes.Unset, 0}, // WithJson renders and returns nil; its status is on the response
+		{"/with", 500, codes.Error, 0}, // WithJson renders and returns nil; its status is on the response
 	}
 	for _, c := range cases {
 		p, mws := traceOnly(t)
 		serve(t, mws, routes, "GET", c.path, nil)
 		s := only(t, p)
-		if c.path == "/with" {
-			c.code = codes.Error
-		}
 		if s.attrs[keyStatusCode].AsInt64() != c.status || s.code != c.code || len(s.errs) != c.errs {
 			t.Errorf("%s: status=%v code=%v errs=%d", c.path, s.attrs[keyStatusCode], s.code, len(s.errs))
 		}

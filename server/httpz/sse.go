@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"runtime/debug"
 	"sync"
 	"sync/atomic"
@@ -42,10 +43,12 @@ var errSSEStreamEnded = errors.New("httpz: SSE stream ended")
 // only use values captured in phase one (the standard context, the bound
 // request) — never the httpx.Context.
 //
-// send blocks until the message is written to the client (natural
-// backpressure) and returns a non-nil error when the stream is dead (client
-// disconnected, request canceled); the producer should stop promptly and
-// return. Returning nil terminates the stream with a "done" event; returning
+// send blocks until the response side takes the message, which it does only
+// after writing the previous one (natural backpressure), and returns a non-nil
+// error when the stream is dead (client disconnected, request canceled, an
+// earlier message failed to write); the producer should stop promptly and
+// return. A nil result therefore means the message was accepted, not that it
+// reached the client. Returning nil terminates the stream with a "done" event; returning
 // an error terminates it with an "error" event (or, when nothing was sent
 // yet, with a plain JSON error response).
 type SSEStream[T any] func(send func(T) error) error
@@ -68,7 +71,8 @@ func WithSSEHeartbeat(d time.Duration) SSEOption {
 }
 
 // WithSSERetry advertises a client reconnection delay by emitting a "retry:"
-// frame when the stream commits. Zero (the default) emits nothing.
+// frame when the stream commits. The field has millisecond resolution, so a
+// value below one millisecond (zero is the default) emits nothing.
 func WithSSERetry(d time.Duration) SSEOption {
 	return func(o *sseOptions) {
 		o.retry = d
@@ -179,7 +183,7 @@ func WithSSE[T any](prepare func(ctx httpx.Context) (SSEStream[T], error), opts 
 						log.Any("error", r),
 						log.String("stack", string(debug.Stack())),
 					)
-					result <- httpx.InternalServerError(errInternalServerPanic, "internal server error")
+					result <- panicError()
 				}
 			}()
 			send := func(msg T) error {
@@ -288,7 +292,9 @@ func serveSSE(ctx httpx.Context, conf sseOptions, cancel context.CancelCauseFunc
 		log.ErrorContext(reqCtx, "httpz: SSE stream terminated with error", log.Err(err))
 	}
 	err := httpx.ServerSentEvents(ctx, func(w *httpx.SSEWriter) error {
-		if conf.retry > 0 {
+		// A retry below the field's millisecond resolution encodes to an empty
+		// event, which Send rejects.
+		if conf.retry >= time.Millisecond {
 			if err := w.Send(&httpx.SSEEvent{Retry: conf.retry}); err != nil {
 				fail(err)
 				return err
@@ -358,11 +364,7 @@ func pumpSSE[T any](
 	for {
 		select {
 		case <-done:
-			if err := <-result; err != nil {
-				_, resp := buildErrorResponse(err)
-				return w.SendJSON(SSEEventError, resp)
-			}
-			return w.SendJSON(SSEEventDone, struct{}{})
+			return finishSSE(w, reqCtx, <-result)
 		case msg := <-frames:
 			if err := w.SendJSON("", msg); err != nil {
 				// Best effort terminator: the failure can be an encode error
@@ -432,11 +434,7 @@ func pumpSSEEager[T any](
 			// The producer finished without sending anything. Deliver its
 			// outcome as the terminal event: the response is committed, so
 			// there is no JSON status left to fall back on.
-			if err := <-result; err != nil {
-				_, resp := buildErrorResponse(err)
-				return w.SendJSON(SSEEventError, resp)
-			}
-			return w.SendJSON(SSEEventDone, struct{}{})
+			return finishSSE(w, reqCtx, <-result)
 		case first := <-frames:
 			if ticker != nil {
 				ticker.Stop()
@@ -454,6 +452,28 @@ func pumpSSEEager[T any](
 			return nil
 		}
 	}
+}
+
+// finishSSE ends a committed stream whose producer returned err: a "done"
+// event, or an "error" event carrying the envelope AbortWithJsonError would
+// render. An error that maps to a 5xx is logged, because the response already
+// carries 200 and the client only ever sees the sanitized envelope.
+//
+// When the request context has ended, the producer returned because of it and
+// the pump's select could as well have taken the reqCtx case, so the stream
+// ends the way that case does: no terminal event, no error log.
+func finishSSE(w *httpx.SSEWriter, reqCtx context.Context, err error) error {
+	if reqCtx.Err() != nil {
+		return nil
+	}
+	if err == nil {
+		return w.SendJSON(SSEEventDone, struct{}{})
+	}
+	status, resp := buildErrorResponse(err)
+	if status >= http.StatusInternalServerError {
+		log.ErrorContext(reqCtx, "httpz: SSE stream failed", log.Int("status", status), log.Err(err))
+	}
+	return w.SendJSON(SSEEventError, resp)
 }
 
 // drainSSE waits for the producer's result so its goroutine has exited. The

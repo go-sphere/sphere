@@ -96,7 +96,9 @@ func TestWithFormFileReader(t *testing.T) {
 	t.Run("valid upload reaches the handler", func(t *testing.T) {
 		content := []byte("photo bytes")
 		ctx := uploadContext(t, "photo.JPG", content)
+		called := false
 		handler := WithFormFileReader(func(_ httpx.Context, f io.ReadSeekCloser, name string) (string, error) {
+			called = true
 			all, err := io.ReadAll(f)
 			if err != nil {
 				t.Fatalf("reading the upload: %v", err)
@@ -110,10 +112,24 @@ func TestWithFormFileReader(t *testing.T) {
 			return name, nil
 		}, WithFormAllowExtensions(".jpg"))
 
-		if err := handler(ctx); err != nil {
-			t.Fatalf("handler: %v", err)
-		}
+		requireUploadAccepted(t, handler, ctx, &called)
 	})
+}
+
+// requireUploadAccepted runs an upload handler and checks that the upload
+// reached the inner handler and was answered with 200. The wrapper returns nil
+// for a rejected upload too, so its return value alone proves nothing.
+func requireUploadAccepted(t *testing.T, handler httpx.Handler, ctx *httpxmock.Context, called *bool) {
+	t.Helper()
+	if err := handler(ctx); err != nil {
+		t.Fatalf("handler: %v", err)
+	}
+	if !*called {
+		t.Fatalf("the upload never reached the handler (status %d)", ctx.StatusCode())
+	}
+	if ctx.StatusCode() != http.StatusOK {
+		t.Fatalf("status = %d, want %d", ctx.StatusCode(), http.StatusOK)
+	}
 }
 
 // TestWithFormFileBytesPinsBytePath pins that the byte variant reads the whole
@@ -122,7 +138,9 @@ func TestWithFormFileReader(t *testing.T) {
 func TestWithFormFileBytesPinsBytePath(t *testing.T) {
 	t.Run("reads the upload", func(t *testing.T) {
 		ctx := uploadContext(t, "photo.png", []byte("photo bytes"))
+		called := false
 		handler := WithFormFileBytes(func(_ httpx.Context, data []byte, name string) (int, error) {
+			called = true
 			if string(data) != "photo bytes" {
 				t.Errorf("data = %q, want the upload contents", data)
 			}
@@ -132,42 +150,40 @@ func TestWithFormFileBytesPinsBytePath(t *testing.T) {
 			return len(data), nil
 		})
 
-		if err := handler(ctx); err != nil {
-			t.Fatalf("handler: %v", err)
-		}
+		requireUploadAccepted(t, handler, ctx, &called)
 	})
 
 	t.Run("extension check is case-insensitive", func(t *testing.T) {
 		ctx := uploadContext(t, "photo.JPG", []byte("x"))
+		called := false
 		handler := WithFormFileBytes(func(httpx.Context, []byte, string) (int, error) {
+			called = true
 			return 1, nil
 		}, WithFormAllowExtensions(".jpg"))
 
-		if err := handler(ctx); err != nil {
-			t.Fatalf("handler: %v", err)
-		}
+		requireUploadAccepted(t, handler, ctx, &called)
 	})
 
 	t.Run("extension check works without leading dot", func(t *testing.T) {
 		ctx := uploadContext(t, "photo.png", []byte("x"))
+		called := false
 		handler := WithFormFileBytes(func(httpx.Context, []byte, string) (int, error) {
+			called = true
 			return 1, nil
 		}, WithFormAllowExtensions("png", "jpg"))
 
-		if err := handler(ctx); err != nil {
-			t.Fatalf("handler: %v", err)
-		}
+		requireUploadAccepted(t, handler, ctx, &called)
 	})
 
 	t.Run("empty extension list allows everything", func(t *testing.T) {
 		ctx := uploadContext(t, "weird.bin", []byte("x"))
+		called := false
 		handler := WithFormFileBytes(func(httpx.Context, []byte, string) (int, error) {
+			called = true
 			return 1, nil
 		}, WithFormAllowExtensions())
 
-		if err := handler(ctx); err != nil {
-			t.Fatalf("handler: %v", err)
-		}
+		requireUploadAccepted(t, handler, ctx, &called)
 	})
 }
 

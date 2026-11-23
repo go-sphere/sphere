@@ -63,9 +63,9 @@ func ExampleLog() {
 	// Output:
 	// INFO /ok status 200
 	// client got 200
-	// ERROR /missing status 404
+	// INFO /missing status 404
 	// client got 404
 	// ERROR [Recovery from panic]
-	// INFO /panic status 500
+	// ERROR /panic status 500
 	// client got 500
 }

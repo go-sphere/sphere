@@ -32,18 +32,21 @@ func StopServer(ctx context.Context, server *http.Server) error {
 	if err == nil {
 		return nil
 	}
-	if ctx.Err() == nil {
-		// Shutdown failed for a reason other than the caller's context (for
-		// example a listener or connection close error). Force-close anyway so
-		// nothing is left serving, but report the original cause.
-		if closeErr := server.Close(); closeErr != nil && !errors.Is(closeErr, http.ErrServerClosed) {
-			return errors.Join(err, closeErr)
-		}
-		return err
+	// Shutdown failed. If that is the caller's context ending, the drain was cut
+	// short and this is a forced stop; otherwise it is a listener or connection
+	// close error, which is reported after closing anyway so nothing keeps
+	// serving. The warning follows Shutdown's own error, not ctx.Err() afterwards:
+	// a ctx that expires just after a clean drain was not a forced stop.
+	forced := ctx.Err() != nil && errors.Is(err, ctx.Err())
+	if forced {
+		log.WarnContext(ctx, "http server couldn't stop gracefully in time, doing force stop")
 	}
-	log.WarnContext(ctx, "http server couldn't stop gracefully in time, doing force stop")
-	if closeErr := server.Close(); closeErr != nil && !errors.Is(closeErr, http.ErrServerClosed) {
+	closeErr := server.Close()
+	if closeErr != nil && errors.Is(closeErr, http.ErrServerClosed) {
+		closeErr = nil
+	}
+	if forced {
 		return closeErr
 	}
-	return nil
+	return errors.Join(err, closeErr)
 }

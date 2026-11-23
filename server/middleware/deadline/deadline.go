@@ -9,9 +9,13 @@
 //
 // When the chain returns an error after the deadline has passed, the error is
 // wrapped so errors.Is(err, context.DeadlineExceeded) holds, which
-// httpz.ParseError maps to 504. An explicit httpx.StatusError in the chain
-// still decides the status, and a response that is already committed is not
-// changed.
+// httpz.ParseError maps to 504. httpz.WithJson and the other httpz handler
+// wrappers render their handler's error themselves, before it could reach
+// this middleware; httpz.AbortWithJsonError applies the same rule there. An
+// explicit httpx.StatusError in the chain still decides the status, and a
+// response that is already committed is not changed. An error that reaches the
+// engine is rendered by its error handler, so the 504 needs
+// httpz.AbortWithJsonError installed there (stdx.WithErrorHandler).
 //
 // Register it on the groups or routes that need a bound, inside the
 // engine-level stack (server/middleware/stack). Leave it off routes that

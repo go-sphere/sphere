@@ -1,8 +1,8 @@
 package logger
 
 import (
-	"errors"
 	"fmt"
+	"net/http"
 	"net/url"
 	"time"
 
@@ -10,8 +10,6 @@ import (
 	"github.com/go-sphere/sphere/log"
 	"github.com/go-sphere/sphere/server/httpz"
 )
-
-var errInternalServerPanic = errors.New("ServerError:PANIC")
 
 // UnmatchedRoute is the route attr value logged when the request matched no
 // route pattern, so the field stays low-cardinality.
@@ -87,8 +85,11 @@ func Log(lg log.BaseLogger) httpx.Middleware {
 }
 
 // New returns middleware that writes one access log after the downstream chain.
-// Successful requests are logged with Info; a chain error is logged with Error
-// and returned to the caller. Each entry includes status, method, path, query,
+// The level follows the status the client receives: Error for 5xx, Info
+// otherwise, so a 404 or a 401 is not an Error entry while a 500 is, whether the
+// chain returned an error (which is still returned to the caller) or a handler
+// wrapper rendered it. An error, from either source, is the error attr. Each
+// entry includes status, method, path, query,
 // client IP, user-agent, and latency; the message is the request path. Path and
 // query are captured before the chain runs. The route attr is the matched
 // pattern (FullPath), or UnmatchedRoute when none matched, so it is safe as a
@@ -97,6 +98,9 @@ func Log(lg log.BaseLogger) httpx.Middleware {
 // the chain returns an error before the response is committed, the status
 // logged is the one httpz.ErrorStatus resolves, which consults a parser
 // installed with httpz.SetDefaultErrorParser.
+//
+// An error that httpz.WithJson, WithText or another httpz wrapper rendered
+// itself never reaches the chain; the entry still carries it as the error attr.
 //
 // The query attr is the raw query string unless [WithoutQuery] or
 // [WithQueryKeys] narrows it. A nil lg logs to a stdio logger.
@@ -117,11 +121,16 @@ func New(lg log.BaseLogger, opts ...Option) httpx.Middleware {
 			// rewrite the request URL the same way gin-contrib/zap snapshots them
 			// first.
 			path := ctx.Path()
-			query := ctx.RawQuery()
-			if cfg.queryKeys != nil {
-				query = filterQuery(query, cfg.queryKeys)
+			var query string
+			if !cfg.noQuery {
+				query = ctx.RawQuery()
+				if cfg.queryKeys != nil {
+					query = filterQuery(query, cfg.queryKeys)
+				}
 			}
-			err := next(ctx)
+			chainErr := next(ctx)
+			err := chainErr
+			status := responseStatus(ctx, chainErr)
 			// FullPath is read after the chain: routers resolve the pattern
 			// while routing, and middleware registered globally runs before
 			// that on some adapters.
@@ -131,7 +140,7 @@ func New(lg log.BaseLogger, opts ...Option) httpx.Middleware {
 			}
 			attrs := make([]log.Attr, 0, 9)
 			attrs = append(attrs,
-				log.Int("status", responseStatus(ctx, err)),
+				log.Int("status", status),
 				log.String("method", ctx.Method()),
 				log.String("path", path),
 				log.String("route", route),
@@ -144,12 +153,20 @@ func New(lg log.BaseLogger, opts ...Option) httpx.Middleware {
 				log.String("user-agent", ctx.Header("User-Agent")),
 				log.Duration("latency", time.Since(start)),
 			)
-			if err != nil {
-				logWith(lg, ctx, log.LevelError, path, append(attrs, log.Err(err)))
-				return err
+			// A handler wrapper rendered the handler's error itself and returned
+			// nil; this entry is the only place its cause can appear.
+			if err == nil {
+				err = httpz.AbortedError(ctx)
 			}
-			logWith(lg, ctx, log.LevelInfo, path, attrs)
-			return nil
+			if err != nil {
+				attrs = append(attrs, log.Err(err))
+			}
+			level := log.LevelInfo
+			if status >= http.StatusInternalServerError {
+				level = log.LevelError
+			}
+			logWith(lg, ctx, level, path, attrs)
+			return chainErr
 		}
 	}
 }
@@ -224,14 +241,7 @@ func recoveryLog(lg log.BaseLogger, stack, asError bool) httpx.Middleware {
 						}
 						logWith(lg, ctx, log.LevelError, "[Recovery from panic]", attrs)
 					},
-					func(ctx httpx.Context) {
-						httpz.AbortWithJsonError(ctx,
-							httpx.InternalServerError(
-								errInternalServerPanic,
-								"internal server error",
-							),
-						)
-					},
+					httpz.AbortWithPanic,
 				)
 				if asError {
 					err = &PanicError{Value: rec}

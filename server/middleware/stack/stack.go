@@ -134,15 +134,12 @@ func plan(opts []Option) ([]layer, error) {
 		layers = append(layers, layer{layerAccessLog, logger.New(c.lg, c.accessLogOpts...)})
 	}
 	if !c.noRecovery {
-		lg := c.lg
-		if lg == nil {
-			lg = log.NewLogger(log.NewStdioBackend())
-		}
 		rec := logger.RecoveryLog
 		if c.recoveryError {
 			rec = logger.RecoveryLogErr
 		}
-		layers = append(layers, layer{layerRecovery, rec(lg, !c.noStack)})
+		// A nil logger makes the recovery middleware fall back to stdio.
+		layers = append(layers, layer{layerRecovery, rec(c.lg, !c.noStack)})
 	}
 	return layers, nil
 }

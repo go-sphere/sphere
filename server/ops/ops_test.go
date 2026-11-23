@@ -112,9 +112,17 @@ func TestServerLifecycle(t *testing.T) {
 
 func TestServerStartTwice(t *testing.T) {
 	s := NewServer("127.0.0.1:0")
-	go func() { _ = s.Start(t.Context()) }()
-	for s.Addr() == "" {
-		time.Sleep(time.Millisecond)
+	started := make(chan error, 1)
+	go func() { started <- s.Start(t.Context()) }()
+	for deadline := time.Now().Add(5 * time.Second); s.Addr() == ""; time.Sleep(time.Millisecond) {
+		select {
+		case err := <-started:
+			t.Fatalf("first Start returned before listening: %v", err)
+		default:
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("first Start did not begin listening")
+		}
 	}
 	defer func() { _ = s.Stop(context.Background()) }()
 	if err := s.Start(t.Context()); err == nil {

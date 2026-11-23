@@ -175,7 +175,7 @@ func TestNonStandardMethodIsNormalized(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := only(t, p)
-	if s.attrs[keyMethod].AsString() != "_OTHER" || s.attrs[keyMethodOriginal].AsString() != "FOO" || s.name != "_OTHER" {
+	if s.attrs[keyMethod].AsString() != "_OTHER" || s.attrs[keyMethodOriginal].AsString() != "FOO" || s.name != "HTTP" {
 		t.Fatalf("name=%q attrs=%v", s.name, s.attrs)
 	}
 }

@@ -213,6 +213,38 @@ func TestWithText(t *testing.T) {
 // TestWithRecoverTurnsPanicsInto500s pins the wrapper's core promise: a handler
 // panic must not take the request goroutine (or process) down, and the panic's
 // text must not leak to the client.
+// TestAbortWithPanicRendersTheStandardEnvelope pins the envelope of a
+// recovered panic: status 500, the generic message, no detail, and the panic
+// sentinel as the aborted error. WithRecover renders through AbortWithPanic, as
+// does logger.RecoveryLog; the WithRecover path is checked at the end.
+func TestAbortWithPanicRendersTheStandardEnvelope(t *testing.T) {
+	prev := DebugMode()
+	SetDebugMode(false)
+	defer SetDebugMode(prev)
+
+	ctx := httpxmock.New(nil)
+	AbortWithPanic(ctx)
+	if ctx.StatusCode() != http.StatusInternalServerError {
+		t.Fatalf("status = %d, want 500", ctx.StatusCode())
+	}
+	resp := errorBody(t, ctx)
+	if resp.Message != "internal server error" || resp.Error != "" {
+		t.Fatalf("envelope = %+v, want the generic message and no detail", resp)
+	}
+	if err := AbortedError(ctx); !errors.Is(err, errInternalServerPanic) {
+		t.Fatalf("AbortedError = %v, want the panic sentinel", err)
+	}
+
+	// A panic recovered by WithRecover renders the same envelope.
+	recovered := httpxmock.New(nil)
+	if err := WithRecover("test panic", func(httpx.Context) error { panic("boom") })(recovered); err != nil {
+		t.Fatalf("WithRecover handler returned %v", err)
+	}
+	if got := errorBody(t, recovered); got != resp {
+		t.Fatalf("WithRecover envelope = %+v, want %+v", got, resp)
+	}
+}
+
 func TestWithRecoverTurnsPanicsInto500s(t *testing.T) {
 	prev := DebugMode()
 	SetDebugMode(false)

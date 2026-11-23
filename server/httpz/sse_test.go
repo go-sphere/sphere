@@ -259,23 +259,6 @@ func TestWithSSEHeartbeatAndRetry(t *testing.T) {
 	}
 }
 
-// TestWithSSESendUnblocksWhenClientGone pins that a canceled pump unblocks a
-// blocked producer: send must return an error instead of leaking the
-// goroutine. Exercised directly through the pump cancel path via request
-// context cancellation on a live server is heavyweight; instead this
-// relies on the abort path being triggered by a write failure, which the
-// in-process harness cannot simulate, so we test the producer contract at
-// the unit level: cancel the producer context and assert send errors.
-func TestWithSSESendUnblocksWhenClientGone(t *testing.T) {
-	// Covered indirectly: pumpSSE cancels prodCtx on any write failure or
-	// request cancellation, and send selects on prodCtx.Done. The gate path
-	// (request canceled before first frame) is TestWithSSEGateDeadlineIs504.
-	// This test pins the drain helper so a finished producer never blocks.
-	result := make(chan error, 1)
-	result <- errors.New("boom")
-	drainSSE(result) // must not deadlock
-}
-
 // TestWithSSEGateDeadlineIs504 pins that a request whose deadline passes
 // before the first frame is rendered by the error parser, so it answers 504
 // like any other handler instead of a fixed 500.

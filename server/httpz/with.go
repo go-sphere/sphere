@@ -8,9 +8,21 @@ import (
 	"github.com/go-sphere/sphere/log"
 )
 
-var (
-	errInternalServerPanic = errors.New("ServerError:PANIC")
-)
+var errInternalServerPanic = errors.New("ServerError:PANIC")
+
+// panicError is the error a recovered panic is reported as.
+func panicError() error {
+	return httpx.InternalServerError(errInternalServerPanic, "internal server error")
+}
+
+// AbortWithPanic finishes a request whose handler panicked: it renders the
+// standard 500 envelope through AbortWithJsonError. It is the render step of
+// HandlePanic for every recover site (WithRecover, logger.RecoveryLog), so a
+// recovered panic looks the same on the wire wherever it is caught. The panic
+// value is never part of the response.
+func AbortWithPanic(ctx httpx.Context) {
+	AbortWithJsonError(ctx, panicError())
+}
 
 // Value retrieves a typed value stored under key in the request-scoped
 // httpx context store (ctx.Set / ctx.Get). It returns the zero value and false
@@ -48,14 +60,7 @@ func WithRecover(message string, handler func(ctx httpx.Context) error) httpx.Ha
 							log.String("stack", stack),
 						)
 					},
-					func(ctx httpx.Context) {
-						AbortWithJsonError(ctx,
-							httpx.InternalServerError(
-								errInternalServerPanic,
-								"internal server error",
-							),
-						)
-					},
+					AbortWithPanic,
 				)
 			}
 		}()

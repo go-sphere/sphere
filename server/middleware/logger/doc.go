@@ -1,11 +1,14 @@
 // Package logger provides httpx access-log and panic-recovery middleware that
 // write to a log.BaseLogger.
 //
-// [Log] records one entry per request after the downstream chain: Info when
-// it succeeds, Error when it returns an error. [RecoveryLog] recovers a panic
+// [New] (and [Log], which is New without options) records one entry per
+// request after the downstream chain: Error when the response status is 5xx,
+// Info otherwise, with any error as the error attr. [WithoutQuery] and [WithQueryKeys] keep query strings, or
+// all but named parameters, out of the entry. [RecoveryLog] recovers a panic
 // so the process stays up, logs it at Error, and finishes the request as a
 // JSON 500 error envelope; http.ErrAbortHandler is re-panicked, as in
-// httpz.WithRecover.
+// httpz.WithRecover. [RecoveryLogErr] does the same and returns the panic to
+// the chain as a [PanicError].
 //
 // # Usage
 //
@@ -19,14 +22,20 @@
 //	engine := stdx.New()
 //	engine.Use(logger.Log(lg), logger.RecoveryLog(lg, true))
 //
-// Register RecoveryLog inside Log, as above. RecoveryLog deliberately returns
-// nil after recovering (returning an error would let an enclosing middleware
-// write a second response onto the committed one), so the outer Log sees a
-// successful chain and records the request at Info with status=500; the panic
-// itself, with its stack, is logged at Error by RecoveryLog. Do not expect
-// Log's level alone to reveal a recovered panic.
+// Register the recovery middleware inside Log, as above. The access entry of a
+// panicking request is Error because its status is 500; the panic itself, with
+// its stack, is logged at Error by RecoveryLog. RecoveryLog returns nil after
+// recovering; use RecoveryLogErr when the outer Log should also see the panic
+// as the entry's error attr. The response is already committed, so the engine's
+// error handler writes nothing more.
 //
 // Handlers wrapped by server/httpz (WithJson and friends) already recover
 // their own panics and render errors, so for them Log records the written
-// status at Info.
+// status, with the rendered error as the error attr.
+//
+// For an error the chain returns before anything is written, the logged status
+// is the one httpz.ErrorStatus resolves. That is the status the client gets
+// when httpz.AbortWithJsonError is the engine's error handler (for example
+// stdx.WithErrorHandler(httpz.AbortWithJsonError)); an engine left on its own
+// default handler may answer differently.
 package logger
