@@ -44,6 +44,89 @@ implement only `log.BaseLogger` are unaffected. Loggers from the `log` package
 now also append attrs attached with `log.ContextWithAttrs` to `*Context`
 entries; nothing attaches attrs unless `requestid.New` or the caller does.
 
+### Silent changes in the audit fixes
+
+Each keeps its signature and changes what a caller observes.
+
+- **Handler errors reach the access log, and the level follows the status.**
+  Contract tests: `TestLogCarriesHandledError`, `TestLogLevelFollowsStatus`
+  (`server/middleware/logger`). An error rendered by `httpz.WithJson` and the other
+  wrappers is now the `error` attr of the access entry. The entry is Error for a
+  5xx and Info otherwise, whether or not the chain returned an error: a 404 or
+  401 returned by the chain used to be Error, and a 500 rendered by `WithJson`
+  used to be Info. Alerts on Error-level access entries change accordingly.
+- **`auth` keeps explicit statuses; `selector` fails closed.** Contract tests:
+  `TestUnauthorizedErrorKeepsExplicitStatus` (`auth`), `TestSelectorNilGuards`.
+  A parser or loader error that carries a status (500, 403, 429) is returned as
+  it is, not rewritten to 401. A nil matcher in `NewSelectorMiddleware` runs the
+  wrapped middleware on every request; it used to skip it.
+- **Log formatting.** Contract test: `TestFormatAnyFollowsFmtNotTheObjectGraph`
+  (`log`). A value with an `Error`/`String`/`Format` method is formatted by its
+  method, and a pointer below the top level is not followed, so values that used
+  to log as `<unformattable T: cyclic or deeper than 128 levels>` (protobuf
+  messages after use, errors holding a request, contexts, entities holding a DB
+  handle) log their text. A `String()` that recurses through itself is no longer
+  caught by the guard. `StdioBackend`'s `stack` attr starts at the call site.
+- **Reverse-proxy cache.** Requests with `Range` bypass it (they get the
+  upstream's 206 every time), `Expires` in the past or invalid ends caching when
+  there is no `max-age`, an entry whose body is gone is a miss (matching
+  `ErrCacheNotFound` and `storageerr.ErrNotFound`) and its header is removed,
+  and `Delete`/`Save` return `ctx.Err()` if their context ends while waiting
+  for a key's lock.
+- **Upload names and URLs.** Contract tests: `TestInvalidUploadNamesMatchErrFileNameInvalid`
+  (`storage`), `TestHandler_ExtractKeyFromURLWithMode` (`urlhandler`). An invalid
+  client-supplied `file_name`/`biz_dir` is `ErrFileNameInvalid` (400, was 500). Keys
+  extracted from URLs, and URLs generated from keys, use `NormalizeKey`'s form:
+  `a//b/` is `a/b`, and `GenerateURL("a/./b")` returns a URL.
+- **CORS headers.** Contract tests: `TestCORS_OptionsPreflight`,
+  `TestCORS_ActualGetRequest`, `TestCORS_NoOriginGetsNoCORSHeaders`,
+  `TestCORS_OriginListBoundaries`. Preflight-only headers go on OPTIONS only,
+  Expose-Headers on actual responses only, nothing but `Vary` on a request whose
+  origin is not allowed; sub-second max age omits the header; a trailing slash on
+  an allowed origin is ignored; `https://*example.com` with credentials is
+  rejected by `NewCORS`.
+- **Storage local.** Contract tests: `TestClient_KeyReplacesEmptyLeftoverDirectory`,
+  `TestClient_ReservedTempPrefixIsRejected` (`storage/local`),
+  `TestStorageNilContextIsBackground` (`storage/test`). `local` now removes an empty
+  directory standing where a key is written (upload, copy, move) instead of failing,
+  and refuses a key whose file name starts with `.sphere-tmp-` with `ErrFileNameInvalid`.
+- **Scheduler and groups.** `task.Group`/`Manager` report a nested group's
+  failure once (`TestNestedGroupErrorIsReportedOnce`), and stages stopping after
+  the shared budget share one 2s fallback (`TestStagesAfterTheBudgetShareOneFallback`).
+  `RunContext` returns nil when its context ends during a before-start hook
+  (`TestRunContextCancelledDuringBeforeStartHook`).
+- **Late errors render as 504.** Contract test: `TestAbortWithJsonError_AfterDeadlineIs504`
+  (`server/httpz`). `AbortWithJsonError` wraps an error with
+  `context.DeadlineExceeded` when the request deadline has passed, so an
+  unclassified error there is 504, not 500. An explicit status still wins.
+- **CORS with `"*"` plus other origins.** Contract test:
+  `TestResolveOriginWildcardNeverReflects` (`server/middleware/cors`). The
+  response is always `Access-Control-Allow-Origin: *`; it used to echo a listed
+  origin that came before `"*"`.
+- **Unknown download type.** Contract test:
+  `TestFileServerDownloadWithoutKnownTypeIsOctetStream`. The file server answers
+  `application/octet-stream` for a key with no known type; it used to leave the
+  type to net/http's body sniffing.
+- **Telemetry span name.** A request with a non-standard method is named
+  `HTTP` (plus the route), as the semantic conventions require, not `_OTHER`.
+- **Pointer JWT claims.** Contract test:
+  `TestJwtAuth_PointerClaimsValidateThroughTheirOwnMethods`. `NewJwtAuth[*T]`
+  validates through `T`'s own `jwt.Claims` methods, like `NewJwtAuth[T]`. A
+  token whose `exp` is only visible to those methods is now accepted, and one
+  the type reports as expired is now rejected even when the payload also
+  carries a future `exp`. A forged signature plus trailing payload bytes still
+  fails on the signature.
+- **`WithSSERetry` below 1ms** is ignored; it used to end every stream empty.
+- **Reverse-proxy cache.** The 512 KiB bound counts bytes, so responses that
+  arrive in small reads are cached.
+- **Docs service.** The wrapper's CORS headers are the only ones a proxied
+  response carries, and the Swagger UI index redirects with 302.
+- **`boot.Run`.** After a shutdown started by context cancellation or by the
+  task exiting, the first signal is absorbed and the second takes the default
+  action, as after a signal-started shutdown.
+- **Singleflight write-back.** The write runs without the starter's deadline,
+  so a build that outlasts it is now stored.
+
 ## The `httpx` v0.0.5 upgrade
 
 `apidiff` reports no incompatibility for anything in this section, including the
@@ -319,10 +402,9 @@ Contract test: `cache/test`: `TestByteCacheNegativeTTLRejected`.
 
 `mcache` previously treated any negative expiration as "never expire" and `0` as
 "already expired" — the exact inverse of the new contract. `SetWithTTL(…, -1)`
-now returns `cache.ErrInvalidTTL` and stores nothing. Note that
-`cache.WithNeverExpire()` and the `newOptions` default both use `-1`
-internally, so code written against this package may well have copied the same
-convention. Use `0` for entries that never expire.
+now returns `cache.ErrInvalidTTL` and stores nothing. Code written against
+the old convention may still pass `-1`; use `0` for entries that never
+expire.
 
 ### `Close()` no longer closes what it did not create
 
@@ -544,8 +626,8 @@ Contract test: `cache/test`: `TestSetObjectDynamicTTLUsesOriginalValue`, `TestDy
 - `WithDynamicTTL` given a nil calculator: the write now fails with
   `ErrTTLCalculatorType` instead of panicking on the nil call. The same
   caveat as the type mismatch applies on the `GetEx` family: the setter
-  error is swallowed there, so a nil calculator yields a successful load
-  that just skips the cache write.
+  error is logged at Warn level and not returned there, so a nil calculator
+  yields a successful load that just skips the cache write.
 - `CodecCache.Keys` forwards prefix listing to the underlying byte cache, or
   returns `ErrNotSupported` when it has no `KeyLister`.
 - `CodecCache.Close` is a no-op — see above.
@@ -630,8 +712,8 @@ Contract test: `cache/nscache`: `TestNSCacheDelAllUnsupportedBackend`, `TestNSCa
 
 - `DelAll` deletes only the keys in its own namespace instead of delegating to
   the backend's `DelAll`. Sharing one backend between namespaces is now safe.
-  It requires the wrapped cache to implement `KeyLister`, so over a `memory` or
-  `nocache` backend it returns `ErrNotSupported` where it previously wiped the
+  It requires the wrapped cache to implement `KeyLister`, so over a `memory`
+  backend it returns `ErrNotSupported` where it previously wiped the
   backend. It is also not atomic: keys written between the scan and the delete
   survive.
 - New: `Keys(prefix)`, with the namespace prefix stripped from the result so an

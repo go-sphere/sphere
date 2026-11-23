@@ -31,6 +31,109 @@ changelog" below points at the ones most likely to surprise an upgrade.
   freshly built value fails. The caller still gets the value and a nil error.
 - `mq`: the package and `Queue` documentation now state that consuming is
   destructive, with no acknowledgement or redelivery. No behaviour changed.
+- `scheduler.WithTimeout` (an `EnqueueOption`) and `asynq.WithJobTimeout` bound a
+  single run of a task and of a periodic job; without them asynq cancels a
+  handler's context after 30 minutes. `httpz.AbortWithPanic` is the shared
+  render step for a recovered panic (`WithRecover`, `logger.RecoveryLog`).
+- `httpz.AbortedError` returns the error `AbortWithJsonError` rendered, and
+  `logger.Log` records it as the `error` attr of the access entry: an error
+  that `WithJson` and the other wrappers render themselves used to appear in no
+  log. `AbortWithJsonError` renders an error that follows the request
+  deadline as 504, as the deadline middleware documents.
+- `httpz.WithSSE` ends a stream the same way whichever of the producer's
+  result and the request context is seen first, and logs a failed stream that
+  maps to a 5xx. `WithSSERetry` below one millisecond is ignored instead of
+  failing every stream.
+- `storage/fileserver` serves a key with no known type as
+  `application/octet-stream` rather than letting net/http sniff the body;
+  `s3.GenerateUploadAuth` clamps the presign TTL to what S3 accepts (one
+  second to seven days).
+- `cors`: a list that contains `"*"` answers every request with the literal
+  `*`, whatever else it lists; it used to echo a listed origin without a
+  `Vary: Origin`.
+- The telemetry span name for a non-standard HTTP method is `HTTP`, as the
+  semantic conventions require, instead of `_OTHER`.
+- `logger.Log` chooses the level of an access entry from the response status:
+  Error for 5xx, Info otherwise, with any error as the `error` attr. A 404 or
+  401 is no longer an Error entry, and a 500 rendered by `WithJson` is.
+- `auth.NewAuthMiddleware` keeps an explicit status on a parser or loader error
+  (a 500 from a failing session store, a 403 for a suspended account) instead of
+  rewriting it to 401. `selector.NewSelectorMiddleware` treats a nil matcher as
+  matching every request, so the wrapped middleware is not silently skipped.
+- `reverseproxy`: requests with a `Range` header bypass the cache, a response
+  whose `Expires` is not in the future (and has no `max-age`) is not cached, a
+  cache entry whose body is gone reads as a miss and is cleaned up, and
+  `CommonCache.Delete` and `Save` honour their context while waiting for a key.
+- `storage`: an invalid client-supplied upload file name or `biz_dir` matches
+  `storageerr.ErrFileNameInvalid` (400 instead of 500). `urlhandler` puts keys
+  in the form `storage.NormalizeKey` gives them in both directions, so
+  `ExtractKeyFromURL` equals the key `UploadFile` returned and
+  `GenerateURL("a/./b")` is the URL of `a/b`.
+- `cors`: Allow-Methods, Allow-Headers and Max-Age are sent on preflight
+  responses only, Expose-Headers on actual responses only, and a request whose
+  origin is not allowed gets only `Vary`. A sub-second `WithMaxAge` omits the
+  header instead of sending `0`, an allowed origin written with a trailing
+  slash matches, and a credentialed wildcard that runs into the next label
+  (`https://*example.com`) is rejected like other unbounded patterns.
+- `log`: values with `Error`, `String` or `Format` methods are formatted by
+  calling them and no longer replaced by an `<unformattable>` placeholder
+  because their object graph has a cycle (protobuf messages, errors holding a
+  request, contexts); only containers `fmt` itself would recurse through are
+  refused. `StdioBackend` stack traces start at the call site. Entries below the
+  minimum level no longer run the context extractor or merge context attrs.
+  `zapx/BENCHMARK.md` is removed.
+- `task.Group` and `Manager` report a nested group's failure once, and stages
+  that stop after the shared budget is spent share one 2s fallback. `boot` drops
+  its unreachable before-build and after-build-failure hooks, and `RunContext`
+  treats a context that ends during a before-start hook as a cancellation.
+- `online`: a `Start` that returns because its context ended also stops the
+  middleware from recording. `docs`: the served Swagger document drops
+  `schemes`. `httpz.StopServer` warns about a forced stop only when the drain
+  was really cut short by the context.
+- `jwtauth` validates the claims of a pointer claims type (`*T`) through the
+  type's own `jwt.Claims` methods, as for a value type.
+
+### Fixed
+
+- `reverseproxy`: the cached copy of a response body is taken on the proxy's
+  own read path. A helper goroutine reading the upstream body raced with
+  `httputil.ReverseProxy` over `Response.Trailer`. The cache queue is bounded
+  in bytes (512 KiB) rather than in chunks, so a response that arrives in small
+  reads is no longer dropped from the cache.
+- `docs`: with several targets the Swagger UIs no longer take over each
+  other's assets and redirects, and the upstream's CORS headers no longer add a
+  second `Access-Control-Allow-Origin` to the wrapper's.
+- `task.Group`: a Group nested in another receives the enclosing Stop's
+  deadline deterministically; it used to lose it to a race in about a quarter of
+  runs. The "cleanup timed out" error wraps `context.DeadlineExceeded`.
+- `boot.Run`: a repeated signal still terminates a hung shutdown when the
+  shutdown was started by context cancellation or by the task exiting.
+- `mq`: `StopTopic` called twice waits for the running handlers the second
+  time too; `redis` `Subscribe` honours cancellation while waiting for the
+  subscription confirmation; the memory `DeleteQueue` releases every blocked
+  `Publish` and `Consume`.
+- `cache`: a `WithSingleflight` write-back survives the starter's deadline;
+  `WithDynamicTTL` accepts a nil value of an interface type; `GetEx` returns
+  the zero value with a builder error on both paths; `redis` `Close` is
+  idempotent.
+- `log`: `MultiBackend` finds the slog bridge of a later child behind one
+  without; zapx logs time and duration attrs in their typed form as presets and
+  pointers; `logbuffer` captures a value whose `MarshalText` fails as text.
+- `infra/redis`: `NewClient` no longer echoes part of a password containing
+  `/`, `?` or `#` in its error; `meilisearch` decodes hits with
+  `encoding/json` (pointer and `UnmarshalJSON` document types work);
+  `idgenerator` records the generator's clock-before-epoch panic as an error.
+- `storage`: `qiniu` uploads only the unread remainder of a seekable reader
+  that was already read from; `local` reports an over-long name as missing, lets a key replace an empty
+  directory left behind by deleted objects, and rejects keys whose file name
+  starts with its `.sphere-tmp-` temporary prefix; `s3` and `kvcache` treat a
+  nil context as `context.Background()` in every method, like the other
+  drivers. The overwrite risk of deterministic upload names is documented on
+  `UploadAuthorizer`.
+- `scripts/check-api-compat.sh` fails on an allowlist entry apidiff no longer
+  reports; `compat/api-incompatibilities.txt` is reset after the v0.0.8
+  release, and the v0.0.8 breaking changes that were missing from this file's
+  history are listed under v0.0.8.
 
 ## v0.0.8 (2026-11-19)
 
@@ -59,6 +162,22 @@ Each is described under its own heading in `compat/behavior-changes.md`.
 - `mq/redis.ErrPubSubClosed` is removed. It was a Deprecated alias of
   `mq.ErrPubSubClosed`, which is what the redis driver's `Broadcast` and
   `Subscribe` actually return; match `mq.ErrPubSubClosed` instead.
+- `cache.SetObject`, `cache.GetObject` and `cache.GetObjectEx` take plain
+  `codec.Encoder` / `codec.Decoder` arguments instead of extra `E` / `D` type
+  parameters, matching `NewCodecCache[T]`. Calls that spelled those type
+  arguments out must drop them, and a bare `json.Marshal` / `json.Unmarshal`
+  must be wrapped in `codec.EncoderFunc` / `codec.DecoderFunc` (or use
+  `SetJson` / `GetJson` / `GetJsonEx`).
+- Removed Deprecated helpers and aliases: `storage.DefaultKeyBuilder` and
+  `storage.KeepFileNameKeyBuilder` (use `BuildUploadFileName` with
+  `JoinUploadKey`; the old builders collided on concurrent same-second
+  uploads) and `urlhandler.ErrorNotVerifyHost` (use
+  `ErrHostVerificationFailed`).
+- `baseconv.StdRaw32Encoding` and `baseconv.StdRaw62Encoding` are removed.
+  "Raw" meant padded there, the opposite of `encoding/base32`; use
+  `StdPadded32Encoding` (with `=` padding) and `Std62Encoding` (unpadded).
+- The `test/redistest` package moved to `internal/redistest`; it was a test
+  fixture for this module and is no longer importable.
 
 ### Added
 
@@ -128,8 +247,13 @@ Each is described under its own heading in `compat/behavior-changes.md`.
 - `cache/memory`: `NewMemoryCache`, `NewByteCache` and `NewMemoryCacheWithCost`
   size ristretto's admission counters for about 100k entries (1e6 counters)
   instead of 1e7, so an empty cache costs about 4 MB of heap instead of 48 MB.
-  This also applies to the default caches of `ratelimiter` and the `file`
-  service. Use `NewMemoryCacheWithRistretto` for caches far larger than that.
+  This also applies to the default cache of the `file` service. Use
+  `NewMemoryCacheWithRistretto` for caches far larger than that.
+- `ratelimiter`: without `WithCache`, `NewRateLimiter` and
+  `NewRateLimiterByClientIP` keep their limiters in an `mcache` map trimmed
+  lazily on writes, at most once a minute, instead of a ristretto cache. No
+  background goroutine is started, and a burst of new keys no longer loses
+  limiters to probabilistic admission.
 - `log`: an attr passed at the call site wins over a `ContextWithAttrs` attr
   with the same key, and each key appears once per entry; with
   `WrapBackendWithContextMerge` the context value used to win, and without it
