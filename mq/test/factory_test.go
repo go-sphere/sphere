@@ -16,10 +16,9 @@ import (
 )
 
 type queueFactory struct {
-	name                 string
-	blockingConsumeCheck bool
-	closeStopsQueue      bool
-	new                  func(tb testing.TB) mq.Queue[int]
+	name            string
+	closeStopsQueue bool
+	new             func(tb testing.TB) mq.Queue[int]
 }
 
 type pubSubFactory struct {
@@ -31,9 +30,8 @@ type pubSubFactory struct {
 func queueFactories() []queueFactory {
 	return []queueFactory{
 		{
-			name:                 "memory",
-			blockingConsumeCheck: true,
-			closeStopsQueue:      true,
+			name:            "memory",
+			closeStopsQueue: true,
 			new: func(tb testing.TB) mq.Queue[int] {
 				tb.Helper()
 				q := memory.NewQueue[int]()
@@ -42,15 +40,10 @@ func queueFactories() []queueFactory {
 			},
 		},
 		{
-			name:                 "redis",
-			blockingConsumeCheck: true,
-			closeStopsQueue:      false,
+			name:            "redis",
+			closeStopsQueue: false,
 			new: func(tb testing.TB) mq.Queue[int] {
-				t, ok := tb.(*testing.T)
-				if !ok {
-					tb.Fatalf("redis queue factory requires *testing.T")
-				}
-				client := redistest.NewTestRedisClient(t)
+				client := redistest.NewTestRedisClient(tb)
 				q, err := redismq.NewQueue[int](redismq.WithClient(client))
 				if err != nil {
 					tb.Fatalf("create redis queue: %v", err)
@@ -82,11 +75,7 @@ func pubSubFactories() []pubSubFactory {
 		{
 			name: "redis",
 			newInt: func(tb testing.TB) mq.PubSub[int] {
-				t, ok := tb.(*testing.T)
-				if !ok {
-					tb.Fatalf("redis pubsub factory requires *testing.T")
-				}
-				client := redistest.NewTestRedisClient(t)
+				client := redistest.NewTestRedisClient(tb)
 				p, err := redismq.NewPubSub[int](redismq.WithClient(client))
 				if err != nil {
 					tb.Fatalf("create redis pubsub[int]: %v", err)
@@ -95,11 +84,7 @@ func pubSubFactories() []pubSubFactory {
 				return p
 			},
 			newPayload: func(tb testing.TB) mq.PubSub[payload] {
-				t, ok := tb.(*testing.T)
-				if !ok {
-					tb.Fatalf("redis pubsub factory requires *testing.T")
-				}
-				client := redistest.NewTestRedisClient(t)
+				client := redistest.NewTestRedisClient(tb)
 				p, err := redismq.NewPubSub[payload](redismq.WithClient(client))
 				if err != nil {
 					tb.Fatalf("create redis pubsub[payload]: %v", err)

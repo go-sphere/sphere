@@ -13,12 +13,16 @@ var ErrQueueClosed = errors.New("memory mq: queue is closed")
 type topicQueue[T any] struct {
 	ch    chan T
 	freed chan struct{}
+	// gone is closed by DeleteQueue, sending blocked Publish and Consume calls
+	// back to resolve the topic's current queue.
+	gone chan struct{}
 }
 
 func newTopicQueue[T any](size int) *topicQueue[T] {
 	return &topicQueue[T]{
 		ch:    make(chan T, size),
 		freed: make(chan struct{}, 1),
+		gone:  make(chan struct{}),
 	}
 }
 
@@ -72,9 +76,6 @@ func (q *Queue[T]) Publish(ctx context.Context, topic string, data T) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if _, err := q.getOrCreateQueue(topic); err != nil {
-		return err
-	}
 
 	for {
 		q.mu.RLock()
@@ -106,6 +107,7 @@ func (q *Queue[T]) Publish(ctx context.Context, topic string, data T) error {
 
 		select {
 		case <-tq.freed:
+		case <-tq.gone:
 		case <-q.done:
 			return ErrQueueClosed
 		case <-ctx.Done():
@@ -128,25 +130,29 @@ func (q *Queue[T]) Consume(ctx context.Context, topic string) (T, error) {
 	if err := ctx.Err(); err != nil {
 		return zero, err
 	}
-	tq, closed, err := q.consumeQueue(topic)
-	if err != nil {
-		return zero, err
-	}
-	if closed {
-		return drain(tq)
-	}
+	for {
+		tq, closed, err := q.consumeQueue(topic)
+		if err != nil {
+			return zero, err
+		}
+		if closed {
+			return drain(tq)
+		}
 
-	select {
-	case data := <-tq.ch:
-		tq.signalFreed()
-		return data, nil
-	case <-q.done:
-		// Close raced with this wait. A buffered message and q.done are both
-		// ready now, and a plain select would pick between them at random, so
-		// drain explicitly to keep the delivery guarantee deterministic.
-		return drain(tq)
-	case <-ctx.Done():
-		return zero, ctx.Err()
+		select {
+		case data := <-tq.ch:
+			tq.signalFreed()
+			return data, nil
+		case <-tq.gone:
+			// DeleteQueue dropped this queue; wait on the topic's current one.
+		case <-q.done:
+			// Close raced with this wait. A buffered message and q.done are both
+			// ready now, and a plain select would pick between them at random, so
+			// drain explicitly to keep the delivery guarantee deterministic.
+			return drain(tq)
+		case <-ctx.Done():
+			return zero, ctx.Err()
+		}
 	}
 }
 
@@ -243,11 +249,12 @@ func (q *Queue[T]) PurgeQueue(ctx context.Context, topic string) error {
 // channel per topic that is never released; DeleteQueue is the explicit cleanup
 // hook for topics that are no longer in use.
 //
-// Any messages still buffered for the topic are discarded. Callers must only
-// delete a topic that is idle (no active publishers or consumers): a Consume
-// blocked on the old channel will not observe messages published after the
-// entry is recreated by a subsequent Publish. A subsequent Publish/Consume for
-// the same topic transparently recreates the queue.
+// Any messages still buffered for the topic are discarded. A subsequent
+// Publish/Consume for the same topic transparently recreates the queue, and
+// calls that were blocked on the deleted one move to it: a blocked Publish
+// then finds an empty buffer, and a blocked Consume receives what is published
+// afterwards. A consumer that keeps waiting on the topic therefore keeps its
+// queue alive: DeleteQueue reclaims a topic nothing is waiting on.
 func (q *Queue[T]) DeleteQueue(ctx context.Context, topic string) error {
 	if ctx == nil {
 		ctx = context.Background()
@@ -264,7 +271,7 @@ func (q *Queue[T]) DeleteQueue(ctx context.Context, topic string) error {
 	}
 	if tq, exists := q.queues[topic]; exists && tq != nil {
 		delete(q.queues, topic)
-		tq.signalFreed()
+		close(tq.gone)
 	}
 	return nil
 }

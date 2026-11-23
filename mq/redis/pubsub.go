@@ -167,7 +167,15 @@ func (p *PubSub[T]) Subscribe(ctx context.Context, topic string, handler mq.Hand
 	}
 
 	raw := p.client.Subscribe(ctx, topic)
-	if _, err := raw.Receive(ctx); err != nil {
+	// go-redis bounds the confirmation read by ctx's deadline only, so a
+	// cancelled ctx interrupts it by closing the connection under the read.
+	stopClose := context.AfterFunc(ctx, func() { _ = raw.Close() })
+	_, err := raw.Receive(ctx)
+	if !stopClose() {
+		_ = raw.Close()
+		return nil, ctx.Err()
+	}
+	if err != nil {
 		_ = raw.Close()
 		return nil, err
 	}
@@ -268,15 +276,16 @@ func (p *PubSub[T]) remove(target *subscription[T]) {
 }
 
 // StopTopic requests cancellation of the topic's current subscriptions and
-// returns a channel that closes after their handlers return. It stays scoped to
-// the topic after RequestStop as well: the subscriptions remain in the map
-// until their consumer goroutine returns, so this does not report whole-
-// instance quiescence like p.done does.
+// returns a channel that closes after their handlers return. The subscriptions
+// remain in the map until their consumer goroutine returns, so a repeated call,
+// or one after RequestStop, still waits for the handlers that are running
+// rather than reporting an empty topic. The channel is valid even when the
+// error is non-nil.
 func (p *PubSub[T]) StopTopic(topic string) (<-chan struct{}, error) {
-	p.mu.Lock()
-	subs := p.subscriptions[topic]
-	delete(p.subscriptions, topic)
-	p.mu.Unlock()
+	// Cloned because remove edits the registered slice in place.
+	p.mu.RLock()
+	subs := slices.Clone(p.subscriptions[topic])
+	p.mu.RUnlock()
 
 	var stopErr error
 	for _, sub := range subs {

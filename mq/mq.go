@@ -111,7 +111,9 @@ type PubSub[T any] interface {
 
 	// StopTopic requests cancellation of every subscription currently registered
 	// on topic. It does not wait and is safe to call from a Handler. The returned
-	// channel closes when those subscriptions are quiescent. Later Subscribe calls
+	// channel closes when those subscriptions are quiescent, and is valid even
+	// when the error is non-nil. Subscriptions that are still stopping count as
+	// registered, so a repeated call waits for them too. Later Subscribe calls
 	// create a new generation and are not covered by that channel.
 	StopTopic(topic string) (<-chan struct{}, error)
 

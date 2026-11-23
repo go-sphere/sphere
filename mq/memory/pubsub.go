@@ -164,8 +164,8 @@ func (p *PubSub[T]) Broadcast(ctx context.Context, topic string, data T) error {
 
 // recordDrops adds n to topic's drop count. When a warning is due it resets
 // the count and returns how many drops to report, otherwise it returns 0. The
-// caller holds p.mu, so the entry cannot outlive the topic: remove and
-// StopTopic delete it under the write lock.
+// caller holds p.mu, so the entry cannot outlive the topic: remove deletes it
+// under the write lock.
 func (p *PubSub[T]) recordDrops(topic string, n int) int {
 	now := time.Now()
 	p.dropsMu.Lock()
@@ -290,16 +290,15 @@ func (p *PubSub[T]) remove(target *subscription[T]) {
 }
 
 // StopTopic requests cancellation of the topic's current subscriptions and
-// returns a channel that closes after their handlers return. It stays scoped to
-// the topic after RequestStop as well: the subscriptions remain in the map
-// until their consumer goroutine returns, so this does not report whole-
-// instance quiescence like p.done does.
+// returns a channel that closes after their handlers return. The subscriptions
+// remain in the map until their consumer goroutine returns, so a repeated call,
+// or one after RequestStop, still waits for the handlers that are running
+// rather than reporting an empty topic.
 func (p *PubSub[T]) StopTopic(topic string) (<-chan struct{}, error) {
-	p.mu.Lock()
-	subs := p.topics[topic]
-	delete(p.topics, topic)
-	p.forgetDrops(topic)
-	p.mu.Unlock()
+	// Cloned because remove edits the registered slice in place.
+	p.mu.RLock()
+	subs := slices.Clone(p.topics[topic])
+	p.mu.RUnlock()
 
 	for _, sub := range subs {
 		sub.requestStop()

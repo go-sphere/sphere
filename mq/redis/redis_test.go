@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"net"
 	"strings"
 	"sync"
 	"testing"
@@ -14,6 +15,7 @@ import (
 	"github.com/go-sphere/sphere/core/task/tasktest"
 	"github.com/go-sphere/sphere/internal/redistest"
 	"github.com/go-sphere/sphere/mq"
+	"github.com/redis/go-redis/v9"
 )
 
 func TestOptionsValidationAndNilOption(t *testing.T) {
@@ -210,4 +212,121 @@ func TestPubSubCustomCodecPanicRecoveryAndMessageQueueLifecycle(t *testing.T) {
 		}
 		return mqInst
 	})
+}
+
+// stallSubscribeProxy forwards to backend, but holds back everything the
+// server sends on a connection once the client has written SUBSCRIBE on it.
+// held is closed when the first reply is being held; the replies are dropped
+// when the test ends.
+func stallSubscribeProxy(t *testing.T, backend string) (addr string, held <-chan struct{}) {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	heldCh := make(chan struct{})
+	markHeld := sync.OnceFunc(func() { close(heldCh) })
+	release := make(chan struct{})
+	t.Cleanup(func() {
+		close(release)
+		_ = ln.Close()
+	})
+	go func() {
+		for {
+			front, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			back, err := net.Dial("tcp", backend)
+			if err != nil {
+				_ = front.Close()
+				continue
+			}
+			stall := make(chan struct{})
+			go func() { // client to server
+				defer func() { _ = back.Close() }()
+				buf := make([]byte, 4096)
+				stalled := false
+				for {
+					n, err := front.Read(buf)
+					if n > 0 {
+						if !stalled && bytes.Contains(bytes.ToLower(buf[:n]), []byte("subscribe")) {
+							stalled = true
+							close(stall)
+						}
+						if _, werr := back.Write(buf[:n]); werr != nil {
+							return
+						}
+					}
+					if err != nil {
+						return
+					}
+				}
+			}()
+			go func() { // server to client
+				defer func() { _ = front.Close() }()
+				buf := make([]byte, 4096)
+				for {
+					n, err := back.Read(buf)
+					if n > 0 {
+						select {
+						case <-stall:
+							markHeld()
+							<-release
+							return
+						default:
+						}
+						if _, werr := front.Write(buf[:n]); werr != nil {
+							return
+						}
+					}
+					if err != nil {
+						return
+					}
+				}
+			}()
+		}
+	}()
+	return ln.Addr().String(), heldCh
+}
+
+// TestSubscribeHonoursCancelWhileConfirmationStalls pins that cancelling ctx
+// interrupts Subscribe while it waits for Redis to confirm the subscription.
+// go-redis bounds that read by a ctx deadline only, so a cancel-only ctx used
+// to leave Subscribe blocked for as long as the server stayed silent, out of
+// reach of RequestStop as well because nothing was registered yet.
+func TestSubscribeHonoursCancelWhileConfirmationStalls(t *testing.T) {
+	backend := redistest.NewTestRedisClient(t).Options().Addr
+	addr, held := stallSubscribeProxy(t, backend)
+	client := redis.NewClient(&redis.Options{Addr: addr})
+	t.Cleanup(func() { _ = client.Close() })
+
+	ps, err := NewPubSub[int](WithClient(client))
+	if err != nil {
+		t.Fatalf("NewPubSub: %v", err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	result := make(chan error, 1)
+	go func() {
+		_, err := ps.Subscribe(ctx, "topic", func(context.Context, int) error { return nil })
+		result <- err
+	}()
+
+	select {
+	case <-held:
+	case err := <-result:
+		t.Fatalf("Subscribe returned %v before its confirmation was held back", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("the proxy never saw a SUBSCRIBE reply to hold")
+	}
+	cancel()
+	select {
+	case err := <-result:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("Subscribe = %v, want context.Canceled", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Subscribe stayed blocked after its ctx was cancelled")
+	}
 }

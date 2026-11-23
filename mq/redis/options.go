@@ -58,10 +58,10 @@ func WithCodec(codec codec.Codec) Option {
 
 func (o *options) validate() error {
 	if o.client == nil {
-		return errors.New("redis client is required")
+		return errors.New("redis mq: redis client is required")
 	}
 	if o.codec == nil {
-		return errors.New("codec is required")
+		return errors.New("redis mq: codec is required")
 	}
 	return nil
 }

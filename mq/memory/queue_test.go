@@ -5,6 +5,7 @@ import (
 	"errors"
 	"sync"
 	"testing"
+	"testing/synctest"
 )
 
 // TestQueueDeleteQueue verifies that DeleteQueue reclaims the internal map entry
@@ -48,6 +49,74 @@ func TestQueueDeleteQueue(t *testing.T) {
 	if !found || msg != 2 {
 		t.Fatalf("TryConsume after recreate mismatch: found=%v msg=%d", found, msg)
 	}
+}
+
+// TestDeleteQueueReleasesBlockedCallers pins that DeleteQueue does not strand
+// calls blocked on the queue it removes. It used to wake at most one of the
+// producers waiting on a full buffer, and no consumer: the rest kept waiting
+// on a queue nothing would ever touch again.
+func TestDeleteQueueReleasesBlockedCallers(t *testing.T) {
+	t.Run("producers", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			ctx := t.Context()
+			q := NewQueue[int](WithQueueSize(1))
+			defer func() { _ = q.Close() }()
+			if err := q.Publish(ctx, "topic", 0); err != nil {
+				t.Fatalf("Publish: %v", err)
+			}
+			errs := make(chan error, 2)
+			for i := 1; i <= 2; i++ {
+				go func() { errs <- q.Publish(ctx, "topic", i) }()
+			}
+			synctest.Wait() // both producers are parked on the full buffer
+
+			if err := q.DeleteQueue(ctx, "topic"); err != nil {
+				t.Fatalf("DeleteQueue: %v", err)
+			}
+			got := make(map[int]bool)
+			for range 2 {
+				v, err := q.Consume(ctx, "topic")
+				if err != nil {
+					t.Fatalf("Consume: %v", err)
+				}
+				got[v] = true
+			}
+			if !got[1] || !got[2] {
+				t.Fatalf("consumed %v from the recreated topic, want 1 and 2", got)
+			}
+			for range 2 {
+				if err := <-errs; err != nil {
+					t.Fatalf("blocked Publish returned %v", err)
+				}
+			}
+		})
+	})
+	t.Run("consumer", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			ctx := t.Context()
+			q := NewQueue[int]()
+			defer func() { _ = q.Close() }()
+			got := make(chan int, 1)
+			go func() {
+				v, err := q.Consume(ctx, "topic")
+				if err != nil {
+					t.Errorf("Consume: %v", err)
+				}
+				got <- v
+			}()
+			synctest.Wait() // the consumer is parked on the empty topic
+
+			if err := q.DeleteQueue(ctx, "topic"); err != nil {
+				t.Fatalf("DeleteQueue: %v", err)
+			}
+			if err := q.Publish(ctx, "topic", 7); err != nil {
+				t.Fatalf("Publish: %v", err)
+			}
+			if v := <-got; v != 7 {
+				t.Fatalf("blocked Consume got %d, want 7", v)
+			}
+		})
+	})
 }
 
 // TestTryConsumeDoesNotCreateQueue pins that polling an unknown topic stays

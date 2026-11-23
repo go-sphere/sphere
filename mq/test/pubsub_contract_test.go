@@ -420,6 +420,58 @@ func TestPubSubHandlerCanStopTopic(t *testing.T) {
 	}
 }
 
+// TestPubSubStopTopicTwiceWaitsForRunningHandler pins that a repeated
+// StopTopic still reports the topic's real quiescence. The first call used to
+// unregister the subscriptions, so a second one (a handler stopping its topic,
+// then the owner waiting on it) saw an empty topic and returned a channel that
+// was already closed while the handler was still running.
+func TestPubSubStopTopicTwiceWaitsForRunningHandler(t *testing.T) {
+	for _, factory := range pubSubFactories() {
+		t.Run(factory.name, func(t *testing.T) {
+			ps := factory.newInt(t)
+			entered := make(chan struct{})
+			release := make(chan struct{})
+			releaseHandler := sync.OnceFunc(func() { close(release) })
+			defer releaseHandler()
+			if _, err := ps.Subscribe(t.Context(), "topic", func(context.Context, int) error {
+				close(entered)
+				<-release
+				return nil
+			}); err != nil {
+				t.Fatalf("Subscribe: %v", err)
+			}
+			if err := ps.Broadcast(t.Context(), "topic", 1); err != nil {
+				t.Fatalf("Broadcast: %v", err)
+			}
+			select {
+			case <-entered:
+			case <-time.After(2 * time.Second):
+				t.Fatal("handler did not start")
+			}
+
+			if _, err := ps.StopTopic("topic"); err != nil {
+				t.Fatalf("first StopTopic: %v", err)
+			}
+			done, err := ps.StopTopic("topic")
+			if err != nil {
+				t.Fatalf("second StopTopic: %v", err)
+			}
+			select {
+			case <-done:
+				t.Fatal("second StopTopic reported quiescence while the handler was still running")
+			case <-time.After(50 * time.Millisecond):
+			}
+
+			releaseHandler()
+			select {
+			case <-done:
+			case <-time.After(2 * time.Second):
+				t.Fatal("topic did not quiesce after the handler returned")
+			}
+		})
+	}
+}
+
 func TestPubSubSubscriptionContextOwnsLifetime(t *testing.T) {
 	for _, factory := range pubSubFactories() {
 		t.Run(factory.name, func(t *testing.T) {
