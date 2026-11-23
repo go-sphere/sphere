@@ -99,4 +99,18 @@ if [[ -s "$UNEXPECTED" ]]; then
 	exit 1
 fi
 
+# An allowlist entry apidiff no longer reports is stale: the release that
+# shipped the change has become the baseline. Left in place it would accept the
+# same break again if the symbol were restored and later removed. The list is
+# written against the latest tag, so an explicit baseline skips this.
+if [[ -z "${API_BASELINE_VERSION:-}" ]]; then
+	STALE="$TEMP_DIR/stale.txt"
+	grep -E '^- ' "$ALLOWLIST" | grep -Fvx -f "$CHANGES_FILE" >"$STALE" || true
+	if [[ -s "$STALE" ]]; then
+		echo "Allowlist entries apidiff does not report relative to $BASELINE_VERSION (remove them from $ALLOWLIST):" >&2
+		cat "$STALE" >&2
+		exit 1
+	fi
+fi
+
 echo "API compatibility check passed against $BASELINE_VERSION"

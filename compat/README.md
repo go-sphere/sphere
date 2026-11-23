@@ -8,12 +8,21 @@ release itself. Set `API_BASELINE_VERSION` to measure against a different tag.
 
 `api-incompatibilities.txt` is the active allowlist: it records incompatible
 changes, relative to the latest release tag, that are accepted. The check
-fails when apidiff reports a change the file does not contain.
+fails when apidiff reports a change the file does not contain, and when the
+file contains an entry apidiff does not report. The second half keeps the list
+honest across releases: once a release is tagged it becomes the baseline, the
+changes it shipped are no longer reported, and their entries must be removed
+in the first commit after the tag — left behind, they would accept the same
+break again if the symbol were restored and later removed. `CHANGELOG.md`
+keeps the record for upgraders. The stale-entry check is skipped when
+`API_BASELINE_VERSION` is set, since the list is written against the latest
+tag only.
 
 `api-incompatibilities-from-v0.0.3.txt` is the set apidiff reports against a
 v0.0.3 baseline, the gate's previous baseline, kept for downstream upgraders
-still coming from v0.0.3. It is a superset of the active allowlist rather than
-a disjoint historical half, and the gate does not read it.
+still coming from v0.0.3. It cannot show a symbol that was added after v0.0.3
+and removed again later (`mq/redis.ErrPubSubClosed` is one; see the v0.0.8
+entry in `CHANGELOG.md`), and the gate does not read it.
 
 `behavior-changes.md` records changes that keep the same signature but change
 runtime behaviour. `apidiff` cannot see those, so they are maintained by hand.

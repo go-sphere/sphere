@@ -108,7 +108,7 @@ Each backend-bound package exposes a small generic interface and one or more dri
 
 ### Test layout
 
-Tests are co-located with source as `_test.go` files. Cross-driver contract tests live under `<pkg>/test/` (e.g. `cache/test/interfaces_test.go`, `mq/test/queue_contract_test.go`, `storage/test/storage_test.go`) and exercise every driver against the same interface; when adding a new driver, register it with these contract tests instead of writing parallel ad-hoc cases. Shared fixtures like an embedded Redis live in `internal/redistest`. Prefer table-driven tests with `t.Run` (existing suites in `cache/test` and `utils` are the pattern to follow).
+Tests are co-located with source as `_test.go` files. Cross-driver contract tests live under `<pkg>/test/` (e.g. `cache/test/interfaces_test.go`, `mq/test/queue_contract_test.go`, `storage/test/storage_contract_test.go`) and exercise every driver against the same interface; when adding a new driver, register it with these contract tests instead of writing parallel ad-hoc cases. Shared fixtures like an embedded Redis live in `internal/redistest`. Prefer table-driven tests with `t.Run` (existing suites in `cache/test` and `utils` are the pattern to follow).
 
 ## Conventions
 
