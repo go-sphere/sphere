@@ -61,49 +61,6 @@ func TestWithLoggerBackendSyncsAfterBuildFailure(t *testing.T) {
 	}
 }
 
-func TestRunBuildFailureJoinsCleanupError(t *testing.T) {
-	tests := []struct {
-		name       string
-		beforeFail bool
-	}{
-		{name: "before build failure", beforeFail: true},
-		{name: "builder failure"},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			buildErr := errors.New("build failed")
-			cleanupErr := errors.New("cleanup failed")
-			builderCalled := false
-			runOptions := []Option{
-				func(o *options) {
-					o.afterBuildFail = append(o.afterBuildFail, func(context.Context) error {
-						return cleanupErr
-					})
-				},
-			}
-			if tt.beforeFail {
-				runOptions = append(runOptions, func(o *options) {
-					o.beforeBuild = append(o.beforeBuild, func(context.Context) error {
-						return buildErr
-					})
-				})
-			}
-
-			err := Run(new(struct{}), func(*struct{}) (*Application, error) {
-				builderCalled = true
-				return nil, buildErr
-			}, runOptions...)
-			if !errors.Is(err, buildErr) || !errors.Is(err, cleanupErr) {
-				t.Fatalf("Run error = %v, want joined build and cleanup errors", err)
-			}
-			if want := !tt.beforeFail; builderCalled != want {
-				t.Fatalf("builder called = %v, want %v", builderCalled, want)
-			}
-		})
-	}
-}
-
 func TestWithLoggerBackendSyncsAfterBeforeStartFailure(t *testing.T) {
 	originalBackend := log.With().Backend()
 	backend := &syncTrackingBackend{}
@@ -124,20 +81,11 @@ func TestWithLoggerBackendSyncsAfterBeforeStartFailure(t *testing.T) {
 }
 
 func TestRunNilApplicationIsBuildFailure(t *testing.T) {
-	cleanupRan := false
 	err := Run(new(struct{}), func(*struct{}) (*Application, error) {
 		return nil, nil
-	}, WithShutdownSignals(), func(o *options) {
-		o.afterBuildFail = append(o.afterBuildFail, func(context.Context) error {
-			cleanupRan = true
-			return nil
-		})
-	})
+	}, WithShutdownSignals())
 	if err == nil || !strings.Contains(err.Error(), "nil application") {
 		t.Fatalf("Run error = %v, want nil application build failure", err)
-	}
-	if !cleanupRan {
-		t.Fatal("after-build-failure hooks did not run")
 	}
 }
 
@@ -203,7 +151,7 @@ func TestRunHandlesNilAndPanickingBuilderAndStopPanic(t *testing.T) {
 		}
 	})
 
-	t.Run("panicking builder runs afterBuildFail", func(t *testing.T) {
+	t.Run("panicking builder syncs the logger", func(t *testing.T) {
 		originalBackend := log.With().Backend()
 		backend := &syncTrackingBackend{}
 		t.Cleanup(func() { log.InitWithBackends(originalBackend) })

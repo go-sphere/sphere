@@ -27,8 +27,6 @@ type Hook = func(context.Context) error
 type options struct {
 	shutdownTimeout time.Duration
 	loggerBackend   log.Backend
-	beforeBuild     []Hook
-	afterBuildFail  []Hook
 	beforeStart     []Hook
 	beforeStop      []Hook
 	afterStop       []Hook
@@ -75,7 +73,10 @@ func WithShutdownTimeout(d time.Duration) Option {
 // WithShutdownSignals replaces the default shutdown signals
 // (SIGTERM, SIGQUIT, SIGINT). The first of them starts a graceful shutdown;
 // Run then stops handling them, so a repeat gets the operating system's
-// default action and can kill a shutdown that hangs. Passing no signals
+// default action and can kill a shutdown that hangs. A shutdown that a signal
+// did not start (the task returned, or the context given to RunContext ended)
+// absorbs the first signal that arrives and gives the next one the default
+// action. Passing no signals
 // disables boot's signal handling: the exported Run then stops only when the
 // task returns. The operating system's default handling of those signals
 // still applies (SIGINT typically terminates the process).

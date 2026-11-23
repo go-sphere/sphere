@@ -770,6 +770,65 @@ func TestRun_ContextCancelledBeforeStart(t *testing.T) {
 	}
 }
 
+// TestRunContextBeforeStartFailureIsNotHiddenByCancellation pins that a real
+// before-start failure survives a cancellation in the same phase. The hook
+// errors are joined, so a failing hook next to one that merely returned ctx.Err()
+// must not be taken for a pure cancellation.
+func TestRunContextBeforeStartFailureIsNotHiddenByCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	dbErr := errors.New("db unreachable")
+	probe := &mockTask{identifier: "svc", startFunc: func(context.Context) error { return nil }}
+
+	err := RunContext(ctx, &struct{}{}, func(*struct{}) (*Application, error) {
+		return NewApplication(probe), nil
+	}, WithShutdownSignals(),
+		AddBeforeStart(func(context.Context) error { return dbErr }),
+		AddBeforeStart(func(hookCtx context.Context) error {
+			cancel()
+			return hookCtx.Err()
+		}))
+	if !errors.Is(err, dbErr) {
+		t.Fatalf("RunContext = %v, want it to report the failing hook", err)
+	}
+	if probe.startCalled.Load() {
+		t.Fatal("the task was started after a failing before-start hook")
+	}
+}
+
+// TestRunContextCancelledDuringBeforeStartHook pins that a context that ends
+// while the before-start hooks run is a cancellation, not a failed start: the
+// task is not started, the after-stop hooks run, and the result is nil. A
+// readiness probe that returns ctx.Err() used to make Run fail with "before
+// start hooks failed".
+func TestRunContextCancelledDuringBeforeStartHook(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	probe := &mockTask{identifier: "svc", startFunc: func(context.Context) error { return nil }}
+	var afterStop atomic.Bool
+
+	err := RunContext(ctx, &struct{}{}, func(*struct{}) (*Application, error) {
+		return NewApplication(probe), nil
+	}, WithShutdownSignals(),
+		AddBeforeStart(func(hookCtx context.Context) error {
+			cancel()
+			return hookCtx.Err()
+		}),
+		AddAfterStop(func(context.Context) error {
+			afterStop.Store(true)
+			return nil
+		}))
+	if err != nil {
+		t.Fatalf("RunContext = %v, want nil for a cancellation", err)
+	}
+	if probe.startCalled.Load() {
+		t.Fatal("the task was started after the context ended")
+	}
+	if !afterStop.Load() {
+		t.Fatal("after-stop hooks did not run")
+	}
+}
+
 // TestRunContext pins the exported entry: a context already done returns nil
 // without building, and cancelling a running application shuts it down cleanly.
 func TestRunContext(t *testing.T) {

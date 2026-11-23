@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/signal"
 	"reflect"
+	"strings"
 	"time"
 
 	"github.com/go-sphere/sphere/core/safe"
@@ -14,21 +15,42 @@ import (
 	"github.com/go-sphere/sphere/log"
 )
 
+// skipStart ends a run whose context ended before Start was called. The builder
+// has already acquired its resources, so the after-stop hooks still run.
+func skipStart(options *options) error {
+	log.Info("Context cancelled before start; skipping start")
+	hookCtx, hookCancel := newShutdownContext(options.shutdownTimeout)
+	defer hookCancel()
+	afterErr := runHooks(hookCtx, options.afterStop, "afterStop")
+	syncLoggerBackend(options.loggerBackend)
+	if afterErr != nil {
+		return fmt.Errorf("after stop hooks: %w", afterErr)
+	}
+	return nil
+}
+
+// onlyCancellation reports whether every hook failure in err is ctxErr, so that
+// a hook that merely noticed the context end does not turn a cancellation into
+// a failed start, and a real failure from another hook is never hidden by one.
+func onlyCancellation(err, ctxErr error) bool {
+	if joined, ok := err.(interface{ Unwrap() []error }); ok {
+		for _, e := range joined.Unwrap() {
+			if !errors.Is(e, ctxErr) {
+				return false
+			}
+		}
+		return true
+	}
+	return errors.Is(err, ctxErr)
+}
+
 func run(ctx context.Context, t task.Task, options *options) error {
 	if ctx.Err() != nil {
-		// Shutdown was requested before anything started. The builder has
-		// already acquired its resources, so the after-stop hooks still run.
-		log.Info("Context cancelled before start; skipping start")
-		hookCtx, hookCancel := newShutdownContext(options.shutdownTimeout)
-		defer hookCancel()
-		afterErr := runHooks(hookCtx, options.afterStop, "afterStop")
-		syncLoggerBackend(options.loggerBackend)
-		if afterErr != nil {
-			return fmt.Errorf("after stop hooks: %w", afterErr)
-		}
-		return nil
+		return skipStart(options)
 	}
-	if err := runHooks(ctx, options.beforeStart, "beforeStart"); err != nil {
+	// A hook that fails because ctx ended (a readiness probe given ctx returns
+	// ctx.Err()) is a cancellation, not a failed start.
+	if err := runHooks(ctx, options.beforeStart, "beforeStart"); err != nil && (ctx.Err() == nil || !onlyCancellation(err, ctx.Err())) {
 		startErr := fmt.Errorf("before start hooks failed: %w", err)
 		// After-stop hooks release what the builder acquired (Wire-owned
 		// clients, the logger), which a failed readiness check does not undo.
@@ -40,6 +62,9 @@ func run(ctx context.Context, t task.Task, options *options) error {
 			return errors.Join(startErr, fmt.Errorf("after stop hooks: %w", afterErr))
 		}
 		return startErr
+	}
+	if ctx.Err() != nil {
+		return skipStart(options)
 	}
 
 	// The task runs under a context detached from the caller's cancellation. A
@@ -101,6 +126,21 @@ func run(ctx context.Context, t task.Task, options *options) error {
 	case <-parentDone:
 		shutdownReason = "context cancelled"
 		log.Info("Context cancelled")
+	}
+	if quit != nil && shutdownReason != "" && !strings.HasPrefix(shutdownReason, "signal") {
+		// The shutdown was not started by a signal, so quit is still subscribed
+		// and would swallow every later one. Absorb a first signal as a repeat
+		// request and hand the next to the runtime's default action, as in the
+		// signal-initiated case, so a hung shutdown can still be terminated.
+		runDone := make(chan struct{})
+		defer close(runDone)
+		go func() {
+			select {
+			case <-quit:
+				signal.Stop(quit)
+			case <-runDone:
+			}
+		}()
 	}
 
 	log.Infof("Initiating shutdown due to: %s", shutdownReason)
@@ -217,16 +257,19 @@ func Run[T any](conf *T, builder func(*T) (*Application, error), options ...Opti
 //
 // Cancelling ctx is handled like a shutdown signal: before-stop hooks, Stop
 // bounded by WithShutdownTimeout, after-stop hooks, and nil for a clean
-// shutdown. The tasks' Start context is not cancelled by ctx; it is cancelled
-// after Stop returns, so in-flight work drains under the shutdown budget
-// rather than being cut off. Signal handling stays active alongside ctx; pass
+// shutdown. Because a signal did not start that shutdown, the first signal that
+// arrives during it is absorbed as a repeated request and the next one gets the
+// operating system's default action, which ends a shutdown that hangs.
+// The tasks' Start context is not cancelled by ctx; it is cancelled after Stop
+// returns, so in-flight work drains under the shutdown budget rather than being
+// cut off. Signal handling stays active alongside ctx; pass
 // WithShutdownSignals() with no signals to stop on ctx alone.
 //
 // A ctx that is already done when RunContext is called returns nil without
-// calling builder. One that ends after the build but before Start skips
-// Start and Stop and runs the after-stop hooks. The before-build and
-// before-start hooks receive ctx; builder takes no context and is not
-// interrupted. A nil ctx is treated as context.Background().
+// calling builder. One that ends after the build but before Start, including
+// while the before-start hooks run, skips Start and Stop and runs the
+// after-stop hooks. The before-start hooks receive ctx; builder takes no
+// context and is not interrupted. A nil ctx is treated as context.Background().
 func RunContext[T any](ctx context.Context, conf *T, builder func(*T) (*Application, error), options ...Option) error {
 	if ctx == nil {
 		ctx = context.Background()
@@ -236,19 +279,14 @@ func RunContext[T any](ctx context.Context, conf *T, builder func(*T) (*Applicat
 	}
 	opts := newOptions(options...)
 	initLoggerBackend(opts.loggerBackend)
-	if err := runHooks(ctx, opts.beforeBuild, "beforeBuild"); err != nil {
-		buildErr := fmt.Errorf("before build hooks failed: %w", err)
-		return handleBuildFailure(ctx, opts, buildErr)
-	}
-
 	app, err := callBuilder(conf, builder)
 	if err != nil {
 		buildErr := fmt.Errorf("failed to build application: %w", err)
-		return handleBuildFailure(ctx, opts, buildErr)
+		return handleBuildFailure(opts, buildErr)
 	}
 	if app == nil {
 		buildErr := fmt.Errorf("failed to build application: %w", errors.New("builder returned a nil application"))
-		return handleBuildFailure(ctx, opts, buildErr)
+		return handleBuildFailure(opts, buildErr)
 	}
 	return run(ctx, app, opts)
 }
@@ -271,12 +309,11 @@ func callBuilder[T any](conf *T, builder func(*T) (*Application, error)) (app *A
 	return builder(conf)
 }
 
-func handleBuildFailure(ctx context.Context, opts *options, buildErr error) error {
-	cleanupErr := runHooks(ctx, opts.afterBuildFail, "afterBuildFail")
+// handleBuildFailure flushes the logger the builder may have written to and
+// returns the build error. Nothing the builder acquired is released here: a
+// build that fails is expected to clean up after itself.
+func handleBuildFailure(opts *options, buildErr error) error {
 	syncLoggerBackend(opts.loggerBackend)
-	if cleanupErr != nil {
-		return errors.Join(buildErr, fmt.Errorf("after build failure hooks: %w", cleanupErr))
-	}
 	return buildErr
 }
 
