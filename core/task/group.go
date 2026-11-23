@@ -49,18 +49,21 @@ type groupOptions struct {
 // reason on the same lifecycle.
 const defaultCleanupTimeout = 30 * time.Second
 
-// fallbackCleanupBudget bounds the context of a wave whose Stop begins after
-// the shared cleanup budget has already been exhausted (see stopTasks). It
-// mirrors core/boot's after-stop fallback so post-deadline cleanup still runs
-// under a live, bounded context.
+// fallbackCleanupBudget bounds the context shared by the waves whose Stop
+// begins after the shared cleanup budget has already been exhausted (see
+// stopTasks). It mirrors core/boot's after-stop fallback so post-deadline
+// cleanup still runs under a live, bounded context, and the whole post-deadline
+// overrun stays within the window boot waits for Start.
 const fallbackCleanupBudget = 2 * time.Second
 
 // WithCleanupTimeout bounds the context each member Stop receives.
 //
 // It does not bound how long Group.Stop waits: that wait uses the caller's ctx.
 // An external Stop(ctx) with a deadline also bounds member Stop, as
-// min(ctx deadline, this timeout). When the group tears itself down (task
-// failure, parent cancel, natural complete) this timeout applies alone.
+// min(ctx deadline, this timeout). A Group nested in another Group is bounded
+// by the enclosing group's teardown in the same way. When the group tears
+// itself down otherwise (task failure, cancellation of its Start context,
+// natural complete) this timeout applies alone.
 //
 // A non-positive duration disables the bound. Group.Start waits on cleanup
 // with no context of its own, so an unbounded budget lets one task that never
@@ -316,7 +319,7 @@ func (g *Group) stopTasks(ctx context.Context, waves [][]Task, ids [][]string, s
 		if len(names) == 0 {
 			return
 		}
-		stopErrs.Add(fmt.Errorf("cleanup timed out, still stopping: %s", strings.Join(names, ", ")))
+		stopErrs.Add(fmt.Errorf("cleanup timed out, still stopping: %s: %w", strings.Join(names, ", "), context.DeadlineExceeded))
 	})
 	defer func() {
 		stopReport()
@@ -326,6 +329,16 @@ func (g *Group) stopTasks(ctx context.Context, waves [][]Task, ids [][]string, s
 	}()
 
 	_, hadBudget := ctx.Deadline()
+	// Waves whose Stop begins after the shared budget is spent share one fresh
+	// bound, created when the first of them needs it. Stages stop one after
+	// another, so a bound of their own each would let the whole shutdown run for
+	// as many fallback budgets as there are stages, past the window core/boot
+	// waits for Start.
+	var (
+		fallbackCtx    context.Context
+		fallbackCancel = func() {}
+	)
+	defer func() { fallbackCancel() }()
 	stopWave := func(waveIdx int, wave []Task, waveIDs []string) {
 		// The cleanup context is shared across every wave, and waves stop in
 		// reverse order, so an early-stopping (last) wave that drains slowly can
@@ -333,13 +346,17 @@ func (g *Group) stopTasks(ctx context.Context, waves [][]Task, ids [][]string, s
 		// stopping. Handing those waves an already-expired context would make
 		// every ctx-honouring Stop return DeadlineExceeded immediately and skip
 		// the cleanup it exists to perform. Once a shared budget is exhausted by
-		// an earlier wave, each remaining wave gets a short fresh bound instead.
+		// an earlier wave, the remaining waves share a short fresh bound instead.
+		// The bound is shared, not per wave, so one slow wave can leave the next a
+		// context that is already spent; that is the price of keeping the whole
+		// post-deadline overrun within one fallback budget.
 		waveCtx := ctx
-		cancel := func() {}
 		if hadBudget && waveIdx < upToWave && ctx.Err() != nil {
-			waveCtx, cancel = context.WithTimeout(context.Background(), fallbackCleanupBudget)
+			if fallbackCtx == nil {
+				fallbackCtx, fallbackCancel = context.WithTimeout(context.Background(), fallbackCleanupBudget)
+			}
+			waveCtx = fallbackCtx
 		}
-		defer cancel()
 
 		var stopWG sync.WaitGroup
 		for i, t := range wave {

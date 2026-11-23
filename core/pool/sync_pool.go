@@ -7,6 +7,10 @@ import "sync"
 // time, so it is unsuitable for resources that need explicit closing. Create
 // it with NewSyncPool. Like sync.Pool, it is safe for concurrent use and must
 // not be copied after first use.
+//
+// sync.Pool stores an interface value, so putting a non-pointer T (a slice,
+// string or struct) allocates on every Put to box it. Use a pointer type, such as
+// *bytes.Buffer or *[]byte, to keep Put free of allocations.
 type SyncPool[T any] struct {
 	p          sync.Pool
 	resetFunc  func(T) T

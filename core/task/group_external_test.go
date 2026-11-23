@@ -3,6 +3,7 @@ package task_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -31,6 +32,168 @@ func TestGroupNaturalCompleteStopsAllTasks(t *testing.T) {
 	}
 }
 
+// TestNestedGroupErrorIsReportedOnce pins that a failure inside a nested Group
+// appears once in the outer result. The nested group reports it as its Start
+// result and again as its Stop result, and the outer group used to join both.
+func TestNestedGroupErrorIsReportedOnce(t *testing.T) {
+	flushErr := errors.New("flush failed")
+	w := tasktest.NewFake("worker")
+	w.Mode = tasktest.ModeOneshot
+	w.StopErr = flushErr
+
+	err := task.NewGroup(task.NewGroup(w)).Start(context.Background())
+	if !errors.Is(err, flushErr) {
+		t.Fatalf("Start = %v, want it to wrap the flush error", err)
+	}
+	if got := strings.Count(err.Error(), "flush failed"); got != 1 {
+		t.Fatalf("the flush error appears %d times in %q, want once", got, err)
+	}
+}
+
+// TestSharedSentinelDoesNotHideAStopFailure pins that only a repeated joined
+// error is dropped from the result. A Start failure and a Stop failure that
+// merely share a sentinel such as context.DeadlineExceeded are different
+// failures, and both must be reported.
+func TestSharedSentinelDoesNotHideAStopFailure(t *testing.T) {
+	a := tasktest.NewFake("a")
+	a.Mode = tasktest.ModeOneshot
+	a.StartErr = fmt.Errorf("dial: %w", context.DeadlineExceeded)
+	b := tasktest.NewFake("b")
+	b.Mode = tasktest.ModeOneshot
+	b.StopErr = fmt.Errorf("flush: %w", context.DeadlineExceeded)
+
+	err := task.NewGroup(a, b).Start(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "dial:") || !strings.Contains(err.Error(), "flush:") {
+		t.Fatalf("Start = %v, want both the dial failure and the flush failure", err)
+	}
+}
+
+// slowStop is a task whose Stop honours its context and otherwise waits.
+type slowStop struct {
+	name       string
+	blockStart bool // only the last stage of a staged group may block in Start
+	started    chan struct{}
+	done       chan struct{}
+}
+
+func (s *slowStop) Identifier() string { return s.name }
+
+func (s *slowStop) Start(context.Context) error {
+	close(s.started)
+	if s.blockStart {
+		<-s.done
+	}
+	return nil
+}
+
+func (s *slowStop) Stop(ctx context.Context) error {
+	defer close(s.done)
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+// TestStagesAfterTheBudgetShareOneFallback pins that stages stopping after the
+// shared budget is spent share one fallback bound. Each used to get its own, so
+// the overrun grew with the number of stages and outran the window core/boot
+// waits for Start.
+func TestStagesAfterTheBudgetShareOneFallback(t *testing.T) {
+	db := &slowStop{name: "db", started: make(chan struct{}), done: make(chan struct{})}
+	cache := &slowStop{name: "cache", started: make(chan struct{}), done: make(chan struct{})}
+	web := &slowStop{name: "http", blockStart: true, started: make(chan struct{}), done: make(chan struct{})}
+	g := task.NewStagedGroup([]task.Task{db}, []task.Task{cache}, []task.Task{web})
+	started := make(chan error, 1)
+	go func() { started <- g.Start(context.Background()) }()
+	<-db.started
+	<-cache.started
+	<-web.started
+
+	stopCtx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	begin := time.Now()
+	if err := g.Stop(stopCtx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Stop = %v, want the caller's deadline", err)
+	}
+	// Start returns once every stage has been stopped. The http stage spends
+	// the 50ms budget; cache and db then share one 2s fallback. With a fallback
+	// each, the three stages would take about 4s.
+	select {
+	case err := <-started:
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("Start = %v, want the stages' deadline error", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the group did not finish stopping")
+	}
+	if took := time.Since(begin); took > 3*time.Second {
+		t.Fatalf("stopping took %v, want the post-deadline stages to share one 2s fallback", took)
+	}
+}
+
+// stopBudgetProbe is a long-running task that records how much time its Stop
+// context allows.
+type stopBudgetProbe struct {
+	budget  atomic.Int64
+	started chan struct{}
+	done    chan struct{}
+}
+
+func (p *stopBudgetProbe) Identifier() string { return "probe" }
+
+func (p *stopBudgetProbe) Start(context.Context) error {
+	close(p.started)
+	<-p.done
+	return nil
+}
+
+func (p *stopBudgetProbe) Stop(ctx context.Context) error {
+	if deadline, ok := ctx.Deadline(); ok {
+		p.budget.Store(int64(time.Until(deadline)))
+	} else {
+		p.budget.Store(-1)
+	}
+	close(p.done)
+	return nil
+}
+
+// TestNestedGroupStopKeepsCallerDeadline pins that the deadline of Stop(ctx)
+// reaches the members of a nested Group. The outer group cancels its members'
+// Start context before it calls their Stop, so the nested group usually began
+// its own teardown first and the Stop that carried the deadline arrived too
+// late to supply it: its members were then stopped under the nested group's
+// 30s default alone, in roughly a quarter of runs.
+func TestNestedGroupStopKeepsCallerDeadline(t *testing.T) {
+	const budget = 5 * time.Second
+	wrappers := map[string]func(task.Task) task.Task{
+		"group":        func(m task.Task) task.Task { return task.NewGroup(m) },
+		"staged group": func(m task.Task) task.Task { return task.NewStagedGroup([]task.Task{m}) },
+		"two levels":   func(m task.Task) task.Task { return task.NewGroup(task.NewGroup(m)) },
+	}
+	for name, wrap := range wrappers {
+		for i := range 100 {
+			probe := &stopBudgetProbe{started: make(chan struct{}), done: make(chan struct{})}
+			outer := task.NewGroup(wrap(probe))
+			started := make(chan error, 1)
+			go func() { started <- outer.Start(context.Background()) }()
+			// Stop must not race ahead of the member's Start, or the nested group
+			// never launches it.
+			<-probe.started
+
+			stopCtx, cancel := context.WithTimeout(context.Background(), budget)
+			err := outer.Stop(stopCtx)
+			cancel()
+			if err != nil {
+				t.Fatalf("%s, run %d: Stop: %v", name, i, err)
+			}
+			if err := <-started; err != nil {
+				t.Fatalf("%s, run %d: Start: %v", name, i, err)
+			}
+			if got := time.Duration(probe.budget.Load()); got <= 0 || got > budget {
+				t.Fatalf("%s, run %d: nested member's Stop budget = %v, want at most %v", name, i, got, budget)
+			}
+		}
+	}
+}
+
 func TestGroupNaturalCompleteSurfacesStopError(t *testing.T) {
 	flushErr := errors.New("flush failed")
 	a := tasktest.NewFake("a")
@@ -41,7 +204,7 @@ func TestGroupNaturalCompleteSurfacesStopError(t *testing.T) {
 	if !errors.Is(err, flushErr) {
 		t.Fatalf("start error = %v, want %v", err, flushErr)
 	}
-	if !strings.Contains(err.Error(), "a") {
+	if !strings.Contains(err.Error(), "a: flush failed") {
 		t.Fatalf("error %q should name the task", err)
 	}
 }

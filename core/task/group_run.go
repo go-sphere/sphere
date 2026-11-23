@@ -46,8 +46,8 @@ func (g *Group) Start(ctx context.Context) error {
 		return err
 	}
 
-	runCtx, runCancel := context.WithCancel(ctx)
-	defer runCancel()
+	runCtx, runCancel := context.WithCancelCause(ctx)
+	defer runCancel(nil)
 
 	r := &groupRun{
 		g:         g,
@@ -152,7 +152,7 @@ type groupRun struct {
 	g         *Group
 	parent    context.Context
 	runCtx    context.Context
-	runCancel context.CancelFunc
+	runCancel context.CancelCauseFunc
 	stopReqCh <-chan struct{}
 	stages    [][]Task
 	// ids holds each member's Identifier, resolved once by validateTasks.
@@ -283,24 +283,42 @@ func (r *groupRun) runStage(stageIdx int, stage []Task, ctxDone *<-chan struct{}
 	}
 }
 
+// teardownCause is the cancel cause a stopping Group puts on its members'
+// Start context. It carries the context that bounds the teardown: a nested
+// Group usually sees that cancellation before the outer group's Stop call
+// reaches it, and a Stop that arrives once teardown has begun can no longer
+// supply a context, so without this the nested members would be stopped under
+// the nested group's own cleanup timeout alone. To everything else the cause
+// reads as context.Canceled.
+type teardownCause struct {
+	stopCtx context.Context
+}
+
+func (*teardownCause) Error() string { return context.Canceled.Error() }
+
+func (*teardownCause) Unwrap() error { return context.Canceled }
+
 func (r *groupRun) beginStop(stopUpTo int) {
 	r.stopOnce.Do(func() {
 		r.stopping = true
 
+		// Stop records its ctx only while the group is running, so reading it
+		// in the same critical section as the transition misses none.
 		r.g.mu.Lock()
 		r.g.state = groupStateStopping
+		outer := r.g.stopCleanupCtx
 		r.g.mu.Unlock()
+		if outer == nil {
+			outer = context.Background()
+			if cause, ok := errors.AsType[*teardownCause](context.Cause(r.parent)); ok {
+				outer = cause.stopCtx
+			}
+		}
+		stopCtx, stopCancel := r.g.cleanupContext(outer)
 
-		r.runCancel()
+		r.runCancel(&teardownCause{stopCtx: stopCtx})
 
 		go func() {
-			outer := context.Background()
-			r.g.mu.Lock()
-			if r.g.stopCleanupCtx != nil {
-				outer = r.g.stopCleanupCtx
-			}
-			r.g.mu.Unlock()
-			stopCtx, stopCancel := r.g.cleanupContext(outer)
 			defer stopCancel()
 			r.g.stopTasks(stopCtx, r.stages, r.ids, &r.stopErrs, stopUpTo)
 			close(r.stopDone)
@@ -312,5 +330,44 @@ func (r *groupRun) beginStop(stopUpTo int) {
 // teardown was already in progress. Cancellation-driven exits are filtered
 // before they reach startErrs.
 func (r *groupRun) finalErr() error {
-	return errors.Join(r.startErrs.Unwrap(), r.stopErrs.Unwrap())
+	return joinStartStop(r.startErrs.Unwrap(), r.stopErrs.Unwrap())
+}
+
+// joinStartStop joins the errors a run collected from Start and from Stop. A
+// member that is itself a Group fails once but would be reported twice, as its
+// Start result and again as its Stop result, because Group.Stop returns what
+// Start returned. A Stop error that wraps the very joined error a Start error
+// already carries is left out. Only a joined error (errors.Join, which is what
+// a Group or Manager reports) is matched this way: a shared sentinel such as
+// context.DeadlineExceeded says nothing about whether two failures are the same
+// one, and dropping a real Stop failure for it would hide it.
+func joinStartStop(start, stop error) error {
+	return errors.Join(start, dropReported(stop, start))
+}
+
+// isJoined reports whether err is an errors.Join result or the like: an error
+// that holds several others.
+func isJoined(err error) bool {
+	_, ok := err.(interface{ Unwrap() []error })
+	return ok
+}
+
+// dropReported returns the errors of stop that do not wrap an error already in
+// reported.
+func dropReported(stop, reported error) error {
+	if stop == nil || reported == nil {
+		return stop
+	}
+	joined, ok := stop.(interface{ Unwrap() []error })
+	if !ok {
+		return stop
+	}
+	var kept []error
+	for _, err := range joined.Unwrap() {
+		if inner := errors.Unwrap(err); inner != nil && isJoined(inner) && errors.Is(reported, inner) {
+			continue
+		}
+		kept = append(kept, err)
+	}
+	return errors.Join(kept...)
 }

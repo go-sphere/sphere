@@ -301,7 +301,7 @@ func (m *Manager) StopTask(ctx context.Context, name string) error {
 		return err
 	}
 
-	return errors.Join(entry.getStartErr(), entry.getStopErr())
+	return joinStartStop(entry.getStartErr(), entry.getStopErr())
 }
 
 // StopAll stops all currently running tasks concurrently.
@@ -412,7 +412,7 @@ func (m *Manager) GetTaskResult(name string) (found bool, err error) {
 	defer m.mu.RUnlock()
 
 	if entry, ok := m.tasks[name]; ok {
-		return true, errors.Join(entry.getStartErr(), entry.getStopErr())
+		return true, joinStartStop(entry.getStartErr(), entry.getStopErr())
 	}
 	if result, ok := m.tombstones[name]; ok {
 		return true, result
@@ -446,10 +446,9 @@ func (m *Manager) snapshotTasks() map[string]*managedTask {
 
 // removeTaskIfSame retires expected and records its result. The run goroutine
 // calls it once its task's Stop has settled, so the recorded result is already
-// complete; StopTask/StopAll may call it again afterwards, which re-records the
-// same thing. Either call only ever touches the entry belonging to the same run,
-// so a task restarted under the same name is never clobbered by a straggler from
-// the previous run.
+// complete. It only ever touches the entry belonging to the same run, so a task
+// restarted under the same name is never clobbered by a straggler from the
+// previous run.
 func (m *Manager) removeTaskIfSame(name string, expected *managedTask) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -464,7 +463,7 @@ func (m *Manager) removeTaskIfSame(name string, expected *managedTask) {
 // putTombstone records expected's result, evicting the oldest entry when the
 // retention cap is reached. Callers must hold m.mu.
 func (m *Manager) putTombstone(name string, expected *managedTask) {
-	result := errors.Join(expected.getStartErr(), expected.getStopErr())
+	result := joinStartStop(expected.getStartErr(), expected.getStopErr())
 	if _, ok := m.tombstones[name]; !ok {
 		for len(m.tombstones) >= maxTombstones && len(m.tombstoneOrder) > 0 {
 			oldest := m.tombstoneOrder[0]
