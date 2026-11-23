@@ -3,6 +3,7 @@ package logbuffer
 import (
 	"context"
 	"crypto/rand"
+	"encoding"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -477,7 +478,7 @@ func renderValue(v any) any {
 	case reflect.String, reflect.Bool,
 		reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
 		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
-		if _, hasMarshaler := v.(json.Marshaler); !hasMarshaler {
+		if !hasMarshaler(v) {
 			return v
 		}
 	case reflect.Float32, reflect.Float64:
@@ -490,7 +491,7 @@ func renderValue(v any) any {
 		case math.IsInf(f, -1):
 			return "-Inf"
 		}
-		if _, hasMarshaler := v.(json.Marshaler); !hasMarshaler {
+		if !hasMarshaler(v) {
 			return v
 		}
 	default:
@@ -499,6 +500,17 @@ func renderValue(v any) any {
 		return json.RawMessage(raw)
 	}
 	return safefmt.Sprint(v)
+}
+
+// hasMarshaler reports whether encoding/json would call a method of v to
+// encode it. Such a value is not kept live: the method can fail, and a failure
+// would make json.Marshal of the whole Entry fail later.
+func hasMarshaler(v any) bool {
+	if _, ok := v.(json.Marshaler); ok {
+		return true
+	}
+	_, ok := v.(encoding.TextMarshaler)
+	return ok
 }
 
 // marshal reports json.Marshal(v), treating a panic like an error.

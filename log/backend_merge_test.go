@@ -120,6 +120,31 @@ func TestMergeAttrsDoesNotMutateInputs(t *testing.T) {
 	}
 }
 
+// TestContextMergeSkipsDisabledLevels pins that the extractor is not called
+// for an entry the wrapped backend would drop; it used to run (and allocate) for
+// every Debug entry of an Info logger.
+func TestContextMergeSkipsDisabledLevels(t *testing.T) {
+	calls := 0
+	extract := func(context.Context) []Attr {
+		calls++
+		return []Attr{String("trace", "t")}
+	}
+	backend := WrapBackendWithContextMerge(NewStdioBackend(WithMinLevel(LevelError)), extract)
+	lg := NewLogger(backend)
+
+	lg.DebugContext(context.Background(), "dropped")
+	lg.InfoContext(context.Background(), "dropped")
+	backend.Log(context.Background(), LevelDebug, "dropped")
+	if calls != 0 {
+		t.Fatalf("the extractor ran %d times for disabled entries, want 0", calls)
+	}
+	// An entry that is emitted still gets its context attrs.
+	backend.Log(context.Background(), LevelError, "kept")
+	if calls != 1 {
+		t.Fatalf("the extractor ran %d times for an enabled entry, want 1", calls)
+	}
+}
+
 // TestMapContextAttrExtractor pins the adapter around map-shaped extractors,
 // including the stable ordering that makes log output diffable and tests over
 // it reproducible — Go map iteration order is randomized per range.

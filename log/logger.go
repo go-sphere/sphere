@@ -83,6 +83,11 @@ func (l *coreLogger) Error(msg string, attrs ...Attr) {
 }
 
 func (l *coreLogger) logContext(ctx context.Context, level Level, msg string, attrs []Attr) {
+	// Merging the context's attrs allocates, so an entry that will be dropped
+	// does not get that far.
+	if !l.enabled(level) {
+		return
+	}
 	if ctx == nil {
 		ctx = context.Background()
 	}

@@ -192,8 +192,11 @@ func TestStdioBackendStackAtAttachesStack(t *testing.T) {
 	if !strings.Contains(errOut, "stack=") {
 		t.Errorf("entry at the stack level should carry a stack, got: %q", errOut)
 	}
-	if !strings.Contains(errOut, "backend_stdio_test.go") {
-		t.Errorf("stack should reference the calling site, got: %q", errOut)
+	// This test lives in package log, which the stack trim treats as the log
+	// package tree, so only the frames above it remain; that the stack begins at
+	// the caller is pinned from outside the package (stdio_stack_test.go).
+	if !strings.Contains(errOut, "goroutine ") || strings.Contains(errOut, "runtime/debug.Stack") {
+		t.Errorf("stack should be a trimmed goroutine trace, got: %q", errOut)
 	}
 }
 

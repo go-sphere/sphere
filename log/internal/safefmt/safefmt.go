@@ -8,9 +8,10 @@ import (
 )
 
 // maxDepth bounds how deep Sprint will look before refusing to format a value.
-// It counts reflection levels, and each %w layer of an error chain costs three
-// of them (interface, pointer, struct), so it leaves room for real error
-// chains. Cycles are caught by identity, not by this bound.
+// It counts reflection levels of the containers fmt recurses through (structs,
+// arrays, slices, maps and the interfaces inside them); a value formatted by
+// calling a method, such as an error chain, is not walked and is not bound by
+// it. Cycles are caught by identity, not by this bound.
 const maxDepth = 128
 
 // Check reports whether v can be formatted safely with fmt.Sprint. If v is
@@ -30,9 +31,13 @@ func Check(v any) (string, bool) {
 }
 
 // Sprint returns fmt.Sprint(v), or a "<unformattable T: ...>" placeholder when
-// v is cyclic or deeper than maxDepth reflection levels. The structural check
-// covers every value, including those with Error, String or Format methods,
-// because such a method can format its own cycle.
+// v is cyclic or deeper than maxDepth reflection levels. The check follows what
+// fmt itself traverses: a value with an Error, String or Format method is
+// formatted by calling it, and fmt does not look inside, so neither does the
+// check; and fmt follows a pointer only at the top level, printing any other as
+// an address. Only containers that fmt really recurses through (structs,
+// arrays, slices, maps and the interfaces inside them) can make it recurse
+// without end.
 func Sprint(v any) string {
 	if msg, ok := Check(v); !ok {
 		return msg
@@ -50,6 +55,19 @@ type containerKey struct {
 	ptr    uintptr
 	length int
 	typ    reflect.Type
+}
+
+// hasFormatMethod reports whether fmt formats rv by calling a method of it. fmt
+// does so for any value it can reach through an exported path.
+func hasFormatMethod(rv reflect.Value) bool {
+	if !rv.IsValid() || !rv.CanInterface() {
+		return false
+	}
+	switch rv.Interface().(type) {
+	case error, fmt.Stringer, fmt.Formatter:
+		return true
+	}
+	return false
 }
 
 // formatWalk checks whether a value can be handed to fmt.Sprint without risking
@@ -70,6 +88,9 @@ func (w *formatWalk) walk(rv reflect.Value, depth int) (height int, ok bool) {
 	if depth > maxDepth {
 		return 0, false
 	}
+	if hasFormatMethod(rv) {
+		return 0, true
+	}
 	switch rv.Kind() {
 	case reflect.Invalid:
 		return 0, true
@@ -81,6 +102,18 @@ func (w *formatWalk) walk(rv reflect.Value, depth int) (height int, ok bool) {
 	case reflect.Pointer, reflect.Map, reflect.Slice:
 		if rv.IsNil() {
 			return 0, true
+		}
+		if rv.Kind() == reflect.Pointer {
+			// fmt prints a pointer below the top level as an address, and the top
+			// level only dereferences to an array, slice, struct or map.
+			switch rv.Elem().Kind() {
+			case reflect.Array, reflect.Slice, reflect.Struct, reflect.Map:
+				if depth > 0 {
+					return 0, true
+				}
+			default:
+				return 0, true
+			}
 		}
 		key := containerKey{ptr: rv.Pointer(), length: -1, typ: rv.Type()}
 		if rv.Kind() == reflect.Slice {

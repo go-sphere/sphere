@@ -111,6 +111,11 @@ type contextMergeBackend struct {
 }
 
 func (b *contextMergeBackend) Log(ctx context.Context, level Level, msg string, attrs ...Attr) {
+	// The extractor (trace IDs, request attrs) is not called for an entry the
+	// wrapped backend would drop.
+	if le, ok := b.next.(levelEnabler); ok && !le.Enabled(level) {
+		return
+	}
 	b.next.Log(ctx, level, msg, MergeAttrs(b.extractor(ctx), attrs)...)
 }
 
@@ -147,8 +152,8 @@ func (b *contextMergeBackend) Close() error {
 // slog.Default() when it has none, so installing the result leaves slog
 // unchanged. Records logged through it do not pass through the extractor.
 func (b *contextMergeBackend) SlogLogger(options ...Option) *slog.Logger {
-	if sb, ok := b.next.(SlogBackend); ok {
-		return sb.SlogLogger(options...)
+	if l, ok := slogBridgeOf(b.next, options); ok {
+		return l
 	}
 	return slog.Default()
 }

@@ -98,6 +98,11 @@ func DisableStack() Option {
 // Built-in backends (including StdioBackend, logbuffer, and zapx) honor it;
 // on derived zapx backends, WithMinLevel can raise the threshold above the
 // sink's level. WithStackAt is not a level filter.
+//
+// A level above LevelError is not a way to silence a backend: entries are
+// clamped to LevelError, which zapx also does to the minimum, so it still emits
+// errors, while StdioBackend and logbuffer compare the unclamped minimum and
+// drop everything. Use NewNopBackend to emit nothing.
 func WithMinLevel(level Level) Option {
 	return func(o *Options) {
 		l := level

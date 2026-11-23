@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/go-sphere/sphere/log/internal/safefmt"
 )
 
 // selfReferentialValuer resolves to a group that contains itself. The cycle
@@ -107,31 +109,64 @@ func TestFormatGroupQuotesKeysAndValues(t *testing.T) {
 	}
 }
 
-// stringerCycleNode is cyclic and its String walks the cycle through fmt, which has
-// no cycle detection. A fatal stack overflow cannot be recovered, so formatAny
-// must refuse such a value even though it implements fmt.Stringer.
-type stringerCycleNode struct {
-	next *stringerCycleNode
+// holder is a Stringer and an error that points into a graph with cycles, as a
+// protobuf message or an error carrying an *http.Request does. fmt calls its
+// method and never looks inside, so the cycle is harmless and the text must not
+// be replaced by a placeholder.
+type holder struct {
+	self *holder
+	text string
 }
 
-func (n *stringerCycleNode) String() string { return fmt.Sprint(n.next) }
+func (h *holder) String() string { return h.text }
 
-func TestFormatAnyRejectsCycleBehindStringer(t *testing.T) {
-	n := &stringerCycleNode{}
-	n.next = n
+type holderErr struct{ *holder }
 
-	got := formatAny(n)
-	if !strings.Contains(got, "unformattable") {
-		t.Fatalf("formatAny = %q, want the unformattable placeholder", got)
+func (e holderErr) Error() string { return e.text }
+
+// TestFormatAnyFollowsFmtNotTheObjectGraph pins that the cycle guard refuses
+// only what fmt would really recurse through. Values with a String or Error
+// method are formatted by calling it, and a pointer below the top level is
+// printed as an address, so neither is walked.
+func TestFormatAnyFollowsFmtNotTheObjectGraph(t *testing.T) {
+	h := &holder{text: "hello"}
+	h.self = h
+
+	if got := formatAny(h); got != "hello" {
+		t.Errorf("formatAny(Stringer holding a cycle) = %q, want its String text", got)
+	}
+	e := holderErr{h}
+	if got := formatAny(e); got != "hello" {
+		t.Errorf("formatAny(error holding a cycle) = %q, want its Error text", got)
+	}
+	if got := formatAny(fmt.Errorf("call: %w", e)); got != quoteIfNeeded("call: hello") {
+		t.Errorf("formatAny(wrapped error) = %q, want the wrapped message", got)
+	}
+	// A struct with a pointer cycle through a field is printed with the pointer
+	// as an address, which cannot recurse.
+	type plain struct {
+		Next *plain
+		ID   int
+	}
+	p := &plain{ID: 7}
+	p.Next = p
+	if got := formatAny(p); strings.Contains(got, "unformattable") {
+		t.Errorf("formatAny(pointer cycle through a field) = %q, want it formatted", got)
+	}
+	// What fmt does recurse through is still refused.
+	m := map[string]any{}
+	m["self"] = m
+	if got := formatAny(m); !strings.Contains(got, "unformattable") {
+		t.Errorf("formatAny(self-referencing map) = %q, want the unformattable placeholder", got)
 	}
 }
 
-// TestFormatAnyFormatsDeepErrorChain pins that the structural depth bound
-// leaves room for real error chains: every %w layer costs several reflection
-// levels, and a chain a few dozen calls deep must still print its message.
+// TestFormatAnyFormatsDeepErrorChain pins that an error chain is formatted by
+// its Error method, however long: the structural depth bound does not apply to
+// a value fmt formats by calling a method.
 func TestFormatAnyFormatsDeepErrorChain(t *testing.T) {
 	err := errors.New("root")
-	for i := range 40 {
+	for i := range 400 {
 		err = fmt.Errorf("layer %d: %w", i, err)
 	}
 	if got := formatAny(err); got != quoteIfNeeded(err.Error()) {
@@ -139,29 +174,47 @@ func TestFormatAnyFormatsDeepErrorChain(t *testing.T) {
 	}
 }
 
-// dagNode shares each child between both of its edges, so a walk that does
-// not remember verified containers visits 2^depth paths.
-type dagNode struct {
-	L, R *dagNode
+// TestFormatAnyBoundsNestedContainers pins the structural depth bound, which
+// applies to the containers fmt recurses through: a slice in an interface in a
+// slice costs two levels per nesting, so 60 levels fit under the bound of 128
+// and 70 do not.
+func TestFormatAnyBoundsNestedContainers(t *testing.T) {
+	nest := func(n int) any {
+		var v any = "leaf"
+		for range n {
+			v = []any{v}
+		}
+		return v
+	}
+	if got := formatAny(nest(60)); strings.Contains(got, "unformattable") {
+		t.Errorf("formatAny(60 nested slices) = %q, want it formatted", got)
+	}
+	if got := formatAny(nest(70)); !strings.Contains(got, "unformattable") {
+		t.Errorf("formatAny(70 nested slices) = %q, want the placeholder", got)
+	}
 }
 
 // TestFormatAnyWalksSharedSubtreesOnce pins that the cycle check stays linear
-// on values whose subtrees are shared rather than cyclic: a 50-level DAG has
-// only 50 distinct nodes but 2^50 paths, and fmt.Sprint renders it instantly.
+// on values whose subtrees are shared rather than cyclic: each level below holds
+// the previous one twice, so a 50-level value has 50 distinct slices but 2^50
+// paths. Only the check is timed: fmt itself would print every path.
 func TestFormatAnyWalksSharedSubtreesOnce(t *testing.T) {
-	var d *dagNode
+	var d any = []any{"leaf"}
 	for range 50 {
-		d = &dagNode{L: d, R: d}
+		d = []any{d, d}
 	}
-	done := make(chan string, 1)
-	go func() { done <- formatAny(d) }()
+	done := make(chan bool, 1)
+	go func() {
+		_, ok := safefmt.Check(d)
+		done <- ok
+	}()
 	select {
-	case got := <-done:
-		if strings.Contains(got, "unformattable") {
-			t.Fatalf("formatAny = %q, want the shared-subtree value formatted", got)
+	case ok := <-done:
+		if !ok {
+			t.Fatal("Check refused a value with shared subtrees that has no cycle")
 		}
 	case <-time.After(5 * time.Second):
-		t.Fatal("formatAny did not finish on a value with shared subtrees")
+		t.Fatal("Check did not finish on a value with shared subtrees")
 	}
 }
 

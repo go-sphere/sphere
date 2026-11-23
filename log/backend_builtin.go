@@ -127,15 +127,37 @@ func (m *MultiBackend) Close() error {
 }
 
 // SlogLogger implements SlogBackend with the slog bridge of the first child
-// that has one, passing options through. When no child has one it returns
+// that has one, passing options through. Children that are themselves multi or
+// context-merge backends are searched through, so one without a bridge does not
+// shadow a later sibling that has one. When no child has one it returns
 // slog.Default(), so installing the result leaves slog unchanged.
 func (m *MultiBackend) SlogLogger(options ...Option) *slog.Logger {
-	for _, b := range m.backends {
-		if sb, ok := b.(SlogBackend); ok {
-			return sb.SlogLogger(options...)
-		}
+	if l, ok := slogBridgeOf(m, options); ok {
+		return l
 	}
 	return slog.Default()
+}
+
+// slogBridgeOf returns the slog bridge of b and reports whether there is one.
+// *MultiBackend and the context-merge wrapper always implement SlogBackend, so
+// the type assertion alone cannot tell a bridge from the slog.Default fallback;
+// they are searched through instead.
+func slogBridgeOf(b Backend, options []Option) (*slog.Logger, bool) {
+	switch v := b.(type) {
+	case *MultiBackend:
+		for _, child := range v.backends {
+			if l, ok := slogBridgeOf(child, options); ok {
+				return l, true
+			}
+		}
+		return nil, false
+	case *contextMergeBackend:
+		return slogBridgeOf(v.next, options)
+	case SlogBackend:
+		return v.SlogLogger(options...), true
+	default:
+		return nil, false
+	}
 }
 
 // With derives every child with options and combines the results with

@@ -556,23 +556,40 @@ func TestContextFacadeNormalizesNilContext(t *testing.T) {
 	}
 }
 
-type panicFormatArg struct{}
+// countingFormatArg counts how often it is formatted. A panicking String would
+// prove nothing: fmt recovers panics from String methods.
+type countingFormatArg struct{ calls *int }
 
-func (panicFormatArg) String() string { panic("formatted even when disabled") }
+func (a countingFormatArg) String() string {
+	*a.calls++
+	return "arg"
+}
 
 func TestDisabledFormatMethodsSkipSprintf(t *testing.T) {
 	orig := logger()
 	defer func() { std.Store(orig) }()
 
+	var calls int
+	arg := countingFormatArg{&calls}
+
 	InitWithBackends(NewStdioBackend(WithMinLevel(LevelError)))
-	Debugf("value: %s", panicFormatArg{})
-	Infof("value: %s", panicFormatArg{})
-	Warnf("value: %s", panicFormatArg{})
+	Debugf("value: %s", arg)
+	Infof("value: %s", arg)
+	Warnf("value: %s", arg)
 
 	lg := NewLogger(NewStdioBackend(WithMinLevel(LevelError)))
-	lg.Debugf("value: %s", panicFormatArg{})
-	lg.Infof("value: %s", panicFormatArg{})
-	lg.Warnf("value: %s", panicFormatArg{})
+	lg.Debugf("value: %s", arg)
+	lg.Infof("value: %s", arg)
+	lg.Warnf("value: %s", arg)
+	if calls != 0 {
+		t.Fatalf("disabled format methods formatted their arguments %d times, want 0", calls)
+	}
+
+	// An enabled level does format, so the counter can move at all.
+	lg.Errorf("value: %s", arg)
+	if calls != 1 {
+		t.Fatalf("Errorf formatted its argument %d times, want 1", calls)
+	}
 }
 
 func TestWithNameEmptyLeavesNameUnchanged(t *testing.T) {

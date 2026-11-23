@@ -8,11 +8,32 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/go-sphere/sphere/log"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
 )
+
+// TestTimeAndDurationAttrsFollowZapAnyDispatch pins that time values logged
+// as Any (a pointer, as a nullable field would be) or as a preset attr get the
+// same typed fields as at the call site. They are Stringers as well, and used
+// to be logged as Go's String() text instead.
+func TestTimeAndDurationAttrsFollowZapAnyDispatch(t *testing.T) {
+	now := time.Now()
+	d := 5 * time.Second
+	for name, value := range map[string]any{
+		"time":      now,
+		"*time":     &now,
+		"duration":  d,
+		"*duration": &d,
+	} {
+		got := AttrToZapField(log.Any("k", value))
+		if want := zap.Any("k", value); got.Type != want.Type {
+			t.Errorf("%s: field type = %v, want zap.Any's %v", name, got.Type, want.Type)
+		}
+	}
+}
 
 func TestZapLogger(t *testing.T) {
 	originalBackend := log.With().Backend()
@@ -164,8 +185,8 @@ func TestSyncSucceedsWithConsoleSink(t *testing.T) {
 	}
 }
 
-// TestSyncReportsFileSinkFailures pins the other half: silencing the console
-// sink must not silence a genuine failure from a file sink.
+// TestSyncSucceedsWithFileSink pins that Sync reports success for a healthy
+// file sink next to the silenced console sink.
 func TestSyncSucceedsWithFileSink(t *testing.T) {
 	conf := NewDefaultConfig()
 	conf.File.FileName = t.TempDir() + "/app.log"
@@ -248,12 +269,6 @@ func (c cyclicValueMarshalJSON) MarshalJSON() ([]byte, error) {
 
 func (c cyclicValueMarshalJSON) MarshalHelper() string { return "ok" }
 
-type cyclicStringerNode struct {
-	next *cyclicStringerNode
-}
-
-func (n *cyclicStringerNode) String() string { return n.next.String() } //nolint:staticcheck // intentional cycle to test recursion guard
-
 func TestSlogHandlerWithoutWithStackAtOmitsErrorStacktrace(t *testing.T) {
 	var buf bytes.Buffer
 	core := zapcore.NewCore(zapcore.NewJSONEncoder(zap.NewProductionEncoderConfig()), zapcore.AddSync(&buf), zapcore.DebugLevel)
@@ -275,13 +290,14 @@ func TestBackendSurvivesPanickingPresetAttrsAndCyclicValues(t *testing.T) {
 		"broken2": panicMarshaler{},
 	}))
 
-	cStr := &cyclicStringerNode{}
-	cStr.next = cStr
+	// A map holding itself is a cycle fmt would recurse through without end.
+	cMap := map[string]any{}
+	cMap["self"] = cMap
 	cJSON := cyclicValueMarshalJSON{}
 	cJSON.Self = &cJSON
 
 	derived.Log(t.Context(), log.LevelError, "msg",
-		log.Any("cyclic_str", cStr),
+		log.Any("cyclic_map", cMap),
 		log.Any("cyclic_json", cJSON),
 		log.Any("panic_str", cyclicPanicStringer{}),
 		log.Err(cyclicPanicError{}),

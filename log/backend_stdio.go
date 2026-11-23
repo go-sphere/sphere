@@ -65,12 +65,32 @@ func (b *StdioBackend) Log(_ context.Context, level Level, msg string, attrs ...
 		caller = callerLocation()
 	}
 	if b.stackAt != nil && level >= *b.stackAt {
-		attrs = append(attrs[:len(attrs):len(attrs)], String("stack", string(debug.Stack())))
+		attrs = append(slices.Clip(attrs), String("stack", callerStack()))
 	}
 	line := b.buildLineSafely(level, msg, caller, attrs)
 	b.mu.Lock()
 	_, _ = io.WriteString(writerForLevel(level), line)
 	b.mu.Unlock()
+}
+
+// callerStack returns the goroutine's stack starting at the code that called
+// into the log package, like the stack zapx reports: the leading runtime/debug
+// and log-package frames are dropped. When the stack cannot be trimmed (it does
+// not have the expected shape) it is returned whole.
+func callerStack() string {
+	stack := string(debug.Stack())
+	_, skip, ok := callsite.FrameSkip()
+	if !ok {
+		return stack
+	}
+	// The text is a "goroutine N [state]:" line, then two lines per frame
+	// (function, then file:line), the first being runtime/debug.Stack itself.
+	lines := strings.SplitAfter(stack, "\n")
+	drop := 2 + 2*skip
+	if len(lines) <= 1+drop {
+		return stack
+	}
+	return lines[0] + strings.Join(lines[1+drop:], "")
 }
 
 // buildLineSafely renders the line, degrading to a diagnostic when rendering an

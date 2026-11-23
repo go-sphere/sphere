@@ -83,6 +83,11 @@ func joinName(base, next string) string {
 	}
 }
 
+// Enabled reports whether entries at level will be emitted by this backend.
+func (z *Backend) Enabled(level corelog.Level) bool {
+	return z.coreLogger.Core().Enabled(logLevelToZapLevel(level))
+}
+
 // Log writes one entry, degrading to a diagnostic when an attribute panics.
 //
 // The recover has to wrap the write, not just field construction: zap.Any is
@@ -93,11 +98,6 @@ func joinName(base, next string) string {
 // A level outside LevelDebug..LevelError is clamped to the nearest of them.
 // Attrs are not resolved when the level is disabled, so an expensive LogValuer
 // costs nothing then.
-// Enabled reports whether entries at level will be emitted by this backend.
-func (z *Backend) Enabled(level corelog.Level) bool {
-	return z.coreLogger.Core().Enabled(logLevelToZapLevel(level))
-}
-
 func (z *Backend) Log(ctx context.Context, level corelog.Level, msg string, attrs ...corelog.Attr) {
 	zapLevel := logLevelToZapLevel(level)
 	ce := z.coreLogger.Check(zapLevel, msg)
@@ -196,6 +196,10 @@ func (z *Backend) Sync() error {
 // for backends configured without Config.File.FileName.
 //
 // Close does not flush: call Sync first if buffered entries must reach disk.
+// Close does not stop the goroutine lumberjack starts on the first write to
+// rotate and clean up old files (v2 has no way to), so each backend that wrote
+// to a file leaves one behind: build one backend per process, not one per
+// configuration reload.
 // Logging through a closed backend is not an error — lumberjack reopens the file
 // on the next write — so Close is about releasing the handle, not sealing the
 // backend.

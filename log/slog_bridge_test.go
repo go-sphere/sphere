@@ -25,6 +25,27 @@ func newSlogCapable() *slogCapable {
 	return &slogCapable{Backend: log.NewNopBackend(), logger: slog.New(slog.DiscardHandler)}
 }
 
+// TestBridgelessWrapperDoesNotShadowLaterBridge pins that a multi or
+// context-merge child without an slog bridge is skipped over. Both always
+// satisfy SlogBackend, so the first of them used to answer slog.Default() for
+// the whole set even when a later child had a bridge.
+func TestBridgelessWrapperDoesNotShadowLaterBridge(t *testing.T) {
+	extract := func(context.Context) []log.Attr { return nil }
+	capable := newSlogCapable()
+	for name, backend := range map[string]log.Backend{
+		"context-merge first": log.NewMultiBackend(log.WrapBackendWithContextMerge(log.NewStdioBackend(), extract), capable),
+		"multi first":         log.NewMultiBackend(log.NewMultiBackend(log.NewStdioBackend(), log.NewNopBackend()), capable),
+	} {
+		sb, ok := backend.(log.SlogBackend)
+		if !ok {
+			t.Fatalf("%s: %T is not a SlogBackend", name, backend)
+		}
+		if got := sb.SlogLogger(); got != capable.logger {
+			t.Errorf("%s: SlogLogger() is not the later child's bridge", name)
+		}
+	}
+}
+
 // TestWrappersForwardSlogBridge pins that MultiBackend and the context-merge
 // wrapper keep the slog capability of what they wrap, so boot.WithLoggerBackend
 // still installs the bridge, and fall back to slog.Default when nothing below

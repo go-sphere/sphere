@@ -6,6 +6,7 @@ import (
 	"maps"
 	"reflect"
 	"slices"
+	"time"
 
 	corelog "github.com/go-sphere/sphere/log"
 	"github.com/go-sphere/sphere/log/internal/safefmt"
@@ -126,6 +127,10 @@ func safeCheckedAnyField(key string, raw any) zap.Field {
 	switch v := raw.(type) {
 	case zapcore.ObjectMarshaler, zapcore.ArrayMarshaler, []zap.Field:
 		return zap.Any(key, raw)
+	case time.Time, *time.Time, time.Duration, *time.Duration:
+		// zap.Any gives these typed fields; they are Stringers too, which would
+		// otherwise log Go's String() text instead of the encoder's format.
+		return zap.Any(key, raw)
 	case error:
 		return zap.NamedError(key, wrapSafeError(v))
 	case []error:
@@ -137,7 +142,7 @@ func safeCheckedAnyField(key string, raw any) zap.Field {
 	case fmt.Stringer:
 		// Guard against Stringer panicking with a cyclic value that zapcore
 		// would otherwise format via fmt.Errorf("PANIC=%v", rerr).
-		if _, isObj := raw.(zapcore.ObjectMarshaler); !isObj && !isTypedNil(raw) {
+		if !isTypedNil(raw) {
 			return zap.Stringer(key, safeStringer{s: v})
 		}
 		return zap.Any(key, raw)

@@ -47,6 +47,36 @@ func TestBufferBackendAndHistory(t *testing.T) {
 	}
 }
 
+// failingText is a scalar-kind value whose MarshalText fails for some values.
+type failingText int
+
+func (f failingText) MarshalText() ([]byte, error) {
+	if f == 9 {
+		return nil, errors.New("unknown value")
+	}
+	return []byte("ok"), nil
+}
+
+// TestEntryStaysMarshalableWhenMarshalTextFails pins that a value whose
+// MarshalText fails is captured as text at log time. Kept live, it made
+// json.Marshal of the whole Entry fail later, taking the log tail's
+// serialization of that entry down with it.
+func TestEntryStaysMarshalableWhenMarshalTextFails(t *testing.T) {
+	b := New(2)
+	b.Log(context.Background(), log.LevelInfo, "x", log.Any("good", failingText(1)), log.Any("bad", failingText(9)))
+	entries, _ := b.History(0, 10, log.LevelDebug)
+	if len(entries) != 1 {
+		t.Fatalf("entries = %d, want 1", len(entries))
+	}
+	raw, err := json.Marshal(entries[0])
+	if err != nil {
+		t.Fatalf("json.Marshal(entry) = %v, want the entry to serialize", err)
+	}
+	if !strings.Contains(string(raw), `"good":"ok"`) {
+		t.Fatalf("entry JSON = %s, want the marshalable value encoded through MarshalText", raw)
+	}
+}
+
 func TestBufferWithAccumulatesNameAndAttrs(t *testing.T) {
 	b := New(4, log.WithName("root"), log.WithAttrs(map[string]any{"a": 1, "same": "root"}))
 	child := b.With(
