@@ -26,18 +26,23 @@ func TestDefaultCacheKey(t *testing.T) {
 		name   string
 		method string
 		target string
+		header http.Header
 		want   string
 	}{
 		{name: "GET path", method: http.MethodGet, target: "/items", want: "example.com/items"},
 		{name: "GET query", method: http.MethodGet, target: "/items?page=2&owner=alice", want: "example.com/items?page=2&owner=alice"},
 		{name: "GET host", method: http.MethodGet, target: "http://api.example.com:8080/items", want: "api.example.com:8080/items"},
 		{name: "HEAD bypasses cache", method: http.MethodHead, target: "/items?page=2", want: ""},
+		{name: "Range bypasses cache", method: http.MethodGet, target: "/file.bin", header: http.Header{"Range": {"bytes=0-3"}}, want: ""},
 		{name: "POST bypasses cache", method: http.MethodPost, target: "/items?page=2", want: ""},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			req := httptest.NewRequest(tt.method, tt.target, nil)
+			for name, values := range tt.header {
+				req.Header[name] = values
+			}
 			if got := defaultCacheKey(req); got != tt.want {
 				t.Fatalf("defaultCacheKey() = %q, want %q", got, tt.want)
 			}
@@ -46,6 +51,48 @@ func TestDefaultCacheKey(t *testing.T) {
 }
 
 // TestCreateCacheReverseProxy tests the creation of a cached reverse proxy
+// TestCacheTeeDoesNotRaceWithTrailers pins that the cached copy of a body is
+// taken on the proxy's own read path. A helper goroutine reading the upstream
+// body raced with httputil.ReverseProxy over the response's Trailer map, which
+// net/http fills at EOF; the race detector reports it.
+func TestCacheTeeDoesNotRaceWithTrailers(t *testing.T) {
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Trailer", "X-Checksum, X-Other, X-Third")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("hello"))
+		w.Header().Set("X-Checksum", "abc")
+		w.Header().Set("X-Other", "def")
+		w.Header().Set("X-Third", "ghi")
+	}))
+	defer backend.Close()
+	backendURL, err := url.Parse(backend.URL)
+	if err != nil {
+		t.Fatalf("Parse backend URL: %v", err)
+	}
+	proxy, err := CreateCacheReverseProxy(setupTestCache(t), WithTargetURL(backendURL))
+	if err != nil {
+		t.Fatalf("CreateCacheReverseProxy: %v", err)
+	}
+	frontend := httptest.NewServer(proxy)
+	defer frontend.Close()
+
+	for i := range 50 {
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, fmt.Sprintf("%s/trailers/%d", frontend.URL, i), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := frontend.Client().Do(req)
+		if err != nil {
+			t.Fatalf("GET: %v", err)
+		}
+		body, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if string(body) != "hello" || resp.Trailer.Get("X-Checksum") != "abc" {
+			t.Fatalf("body = %q, trailer = %v; want hello and the upstream trailers", body, resp.Trailer)
+		}
+	}
+}
+
 func TestCreateCacheReverseProxy(t *testing.T) {
 	cache := setupTestCache(t)
 	targetURL, _ := url.Parse("http://example.com")
@@ -666,6 +713,25 @@ func TestDefaultResponseCacheCheck(t *testing.T) {
 		}},
 		{name: "vary star", mutate: func(_ *http.Request, resp *http.Response) {
 			resp.Header.Set("Vary", "*")
+		}},
+		// Expires only counts without max-age/s-maxage, and an invalid date
+		// (including "0") means already stale.
+		{name: "expires in the past", mutate: func(_ *http.Request, resp *http.Response) {
+			resp.Header.Set("Expires", "Thu, 01 Jan 1970 00:00:00 GMT")
+		}},
+		{name: "expires zero", mutate: func(_ *http.Request, resp *http.Response) {
+			resp.Header.Set("Expires", "0")
+		}},
+		{name: "expires not after Date", mutate: func(_ *http.Request, resp *http.Response) {
+			resp.Header.Set("Date", "Mon, 02 Jan 2034 15:04:05 GMT")
+			resp.Header.Set("Expires", "Mon, 02 Jan 2034 15:04:05 GMT")
+		}},
+		{name: "expires in the future", want: true, mutate: func(_ *http.Request, resp *http.Response) {
+			resp.Header.Set("Expires", time.Now().Add(time.Hour).UTC().Format(http.TimeFormat))
+		}},
+		{name: "max-age wins over a past expires", want: true, mutate: func(_ *http.Request, resp *http.Response) {
+			resp.Header.Set("Cache-Control", "max-age=60")
+			resp.Header.Set("Expires", "Thu, 01 Jan 1970 00:00:00 GMT")
 		}},
 	}
 

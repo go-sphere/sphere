@@ -16,6 +16,7 @@ import (
 	"github.com/go-sphere/sphere/cache"
 	"github.com/go-sphere/sphere/core/safe"
 	"github.com/go-sphere/sphere/storage"
+	"github.com/go-sphere/sphere/storage/storageerr"
 )
 
 const cacheFileKeyForReverseProxyBody = "X-Cache-ReverseProxy-Body"
@@ -127,11 +128,38 @@ func (o *orphanCleanups) done() {
 
 // keyLock orders Save and Delete against each other and against orphan cleanup
 // for one key: Save and Delete hold it exclusively, cleanup tries exclusively.
-// refs counts holders so the map entry is dropped when the key is idle.
+// refs counts holders so the map entry is dropped when the key is idle. It is a
+// one-slot channel rather than a sync.Mutex so that a waiter can give up when
+// its context ends: Save holds the lock for as long as the body takes to
+// arrive, and a Delete queued behind it must not wait that long.
 type keyLock struct {
-	mu   sync.Mutex
+	slot chan struct{}
 	refs int
 }
+
+// lock acquires the key exclusively, or reports ctx.Err() if ctx ends first.
+func (l *keyLock) lock(ctx context.Context) error {
+	if l.tryLock() {
+		return nil
+	}
+	select {
+	case l.slot <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (l *keyLock) tryLock() bool {
+	select {
+	case l.slot <- struct{}{}:
+		return true
+	default:
+		return false
+	}
+}
+
+func (l *keyLock) unlock() { <-l.slot }
 
 func (c *CommonCache) acquireKeyLock(key string) *keyLock {
 	c.mu.Lock()
@@ -141,7 +169,7 @@ func (c *CommonCache) acquireKeyLock(key string) *keyLock {
 	}
 	l := c.keyLocks[key]
 	if l == nil {
-		l = &keyLock{}
+		l = &keyLock{slot: make(chan struct{}, 1)}
 		c.keyLocks[key] = l
 	}
 	l.refs++
@@ -198,12 +226,16 @@ func (c *CommonCache) Exists(ctx context.Context, key string) (bool, error) {
 // Delete removes the header blob for key and, when it names one, the stored
 // body object. It returns ErrCacheNotFound when key has no header blob, after
 // deleting any body object left behind by an expired blob. A corrupt blob is
-// still removed; errors from both deletions are joined.
+// still removed; errors from both deletions are joined. A Save of key in
+// progress holds the key, so Delete waits for it, or returns ctx.Err() if ctx
+// ends first.
 func (c *CommonCache) Delete(ctx context.Context, key string) error {
 	l := c.acquireKeyLock(key)
 	defer c.releaseKeyLock(key, l)
-	l.mu.Lock()
-	defer l.mu.Unlock()
+	if err := l.lock(ctx); err != nil {
+		return err
+	}
+	defer l.unlock()
 	headerRaw, found, err := c.cache.Get(ctx, key)
 	if err != nil {
 		return err
@@ -245,8 +277,10 @@ func storageObjectName(cacheKey string) string {
 func (c *CommonCache) Save(ctx context.Context, key string, header http.Header, reader io.Reader) error {
 	l := c.acquireKeyLock(key)
 	defer c.releaseKeyLock(key, l)
-	l.mu.Lock()
-	defer l.mu.Unlock()
+	if err := l.lock(ctx); err != nil {
+		return err
+	}
+	defer l.unlock()
 	filename := storageObjectName(key)
 	cacheFileKey, err := c.storage.UploadFile(ctx, reader, filename)
 	if err != nil {
@@ -278,8 +312,10 @@ func (c *CommonCache) cleanupUploadedFile(ctx context.Context, cacheFileKey stri
 
 // Load returns the stored headers (without the internal body pointer) and a
 // reader for the body; the caller must close the reader. A missing header blob
-// or body pointer returns an error matching ErrCacheNotFound; a missing body
-// object returns the storage's error.
+// or body pointer returns an error matching ErrCacheNotFound; so does a missing
+// body object, which also matches storageerr.ErrNotFound, and its dangling
+// header blob is removed in the background. Other storage errors are returned
+// unchanged.
 func (c *CommonCache) Load(ctx context.Context, key string) (http.Header, io.ReadCloser, error) {
 	header, err := c.header(ctx, key)
 	if err != nil {
@@ -293,6 +329,14 @@ func (c *CommonCache) Load(ctx context.Context, key string) (http.Header, io.Rea
 	header.Del(cacheFileKeyForReverseProxyBody)
 	result, err := c.storage.DownloadFile(ctx, cacheFileKey)
 	if err != nil {
+		if errors.Is(err, storageerr.ErrNotFound) {
+			// The headers outlived their body, as another instance's cleanup
+			// leaves them. That is a miss, so the proxy fetches upstream instead
+			// of logging a failure for every request, and the dangling header is
+			// removed in the background.
+			c.scheduleDanglingCleanup(ctx, key, cacheFileKey)
+			return nil, nil, fmt.Errorf("reverseproxy: cache entry %q lost its body: %w: %w", key, ErrCacheNotFound, err)
+		}
 		return nil, nil, err
 	}
 	return header, result.Reader, nil
@@ -360,12 +404,45 @@ func (c *CommonCache) scheduleOrphanCleanup(ctx context.Context, key string) {
 func (c *CommonCache) deleteOrphanBody(ctx context.Context, key string) {
 	l := c.acquireKeyLock(key)
 	defer c.releaseKeyLock(key, l)
-	if !l.mu.TryLock() {
+	if !l.tryLock() {
 		return
 	}
-	defer l.mu.Unlock()
+	defer l.unlock()
 	if _, found, err := c.cache.Get(ctx, key); err != nil || found {
 		return
 	}
 	_ = c.storage.DeleteFile(ctx, storageObjectName(key))
+}
+
+// scheduleDanglingCleanup removes, in the background and under the same limits
+// as the orphan-body cleanup, a header blob whose body object is gone.
+func (c *CommonCache) scheduleDanglingCleanup(ctx context.Context, key, cacheFileKey string) {
+	if !c.cleanups.claim(key) {
+		return
+	}
+	safe.Go(func() {
+		defer c.cleanups.done()
+		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), orphanCleanupTimeout)
+		defer cancel()
+		c.deleteDanglingHeader(cleanupCtx, key, cacheFileKey)
+	})
+}
+
+// deleteDanglingHeader removes key's header blob when the body object it names
+// no longer exists. Without it an entry whose body another instance's cleanup
+// removed stays a failed lookup for every request until it is saved again,
+// which never happens for a response that is no longer cacheable. A Save of key
+// in progress is skipped, and the body is looked for again under the lock
+// because that Save may have completed since the caller's lookup.
+func (c *CommonCache) deleteDanglingHeader(ctx context.Context, key, cacheFileKey string) {
+	l := c.acquireKeyLock(key)
+	defer c.releaseKeyLock(key, l)
+	if !l.tryLock() {
+		return
+	}
+	defer l.unlock()
+	if exists, err := c.storage.IsFileExists(ctx, cacheFileKey); err != nil || exists {
+		return
+	}
+	_ = c.cache.Del(ctx, key)
 }

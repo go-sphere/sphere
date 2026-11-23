@@ -360,7 +360,7 @@ func (f fakeSwagger) ReadDoc() string { return string(f) }
 func TestSwaggerDocJSONRewritesWithoutMutatingSpec(t *testing.T) {
 	const instance = "DocJSONTargetV1"
 	if swag.GetSwagger(instance) == nil {
-		swag.Register(instance, fakeSwagger(`{"swagger":"2.0","host":"api.internal","basePath":"/real/base","info":{"title":"t"}}`))
+		swag.Register(instance, fakeSwagger(`{"swagger":"2.0","host":"api.internal","basePath":"/real/base","schemes":["https"],"info":{"title":"t"}}`))
 	}
 
 	spec := &swag.Spec{InfoInstanceName: instance, Description: "described", Version: "v1"}
@@ -381,6 +381,9 @@ func TestSwaggerDocJSONRewritesWithoutMutatingSpec(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &doc); err != nil {
 		t.Fatalf("doc.json is not JSON: %v", err)
 	}
+	if _, ok := doc["schemes"]; ok {
+		t.Fatalf("schemes = %v, want it removed so the UI uses the page's own scheme", doc["schemes"])
+	}
 	if got := doc["basePath"]; got != "/docjsontargetv1/api" {
 		t.Fatalf("basePath = %v, want /docjsontargetv1/api", got)
 	}
@@ -390,6 +393,83 @@ func TestSwaggerDocJSONRewritesWithoutMutatingSpec(t *testing.T) {
 
 	if spec.BasePath != "" || spec.Host != "" || spec.Description != "described" {
 		t.Fatalf("caller spec was mutated: %+v", spec)
+	}
+}
+
+// TestSwaggerUIsOfSeveralTargetsStayIndependent pins that opening one target's
+// Swagger UI does not break another's. Every instance used to share the
+// process-global asset handler and take its URL prefix from whichever instance
+// was requested first, so the first UI lost its stylesheet and redirected to
+// the second one. Requests here carry no RequestURI, as on adapters that build
+// them with http.NewRequestWithContext.
+func TestSwaggerUIsOfSeveralTargetsStayIndependent(t *testing.T) {
+	for _, name := range []string{"UIAlphaV1", "UIBetaV1"} {
+		if swag.GetSwagger(name) == nil {
+			swag.Register(name, fakeSwagger(`{"swagger":"2.0","info":{"title":"t"}}`))
+		}
+	}
+	web := NewWebServer(Config{Targets: []Target{
+		{Address: "http://127.0.0.1:1", Spec: &swag.Spec{InfoInstanceName: "UIAlphaV1"}},
+		{Address: "http://127.0.0.1:2", Spec: &swag.Spec{InfoInstanceName: "UIBetaV1"}},
+	}})
+	handler, err := web.newHandler()
+	if err != nil {
+		t.Fatalf("newHandler: %v", err)
+	}
+	get := func(target string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, target, nil)
+		req.RequestURI = ""
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		return rec
+	}
+
+	for _, round := range []string{"first pass", "after the other UI was opened"} {
+		for _, name := range []string{"uialphav1", "uibetav1"} {
+			base := "/" + name + "/doc/swagger"
+			if rec := get(base + "/index.html"); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "swagger-ui") {
+				t.Fatalf("%s: %s index = %d", round, name, rec.Code)
+			}
+			if rec := get(base + "/swagger-ui.css"); rec.Code != http.StatusOK {
+				t.Fatalf("%s: %s stylesheet = %d, want 200", round, name, rec.Code)
+			}
+			for _, entry := range []string{base, base + "/"} {
+				rec := get(entry)
+				if rec.Code != http.StatusFound || rec.Header().Get("Location") != base+"/index.html" {
+					t.Fatalf("%s: GET %s = %d %q, want a redirect to its own index", round, entry, rec.Code, rec.Header().Get("Location"))
+				}
+			}
+		}
+	}
+}
+
+// TestProxyDropsUpstreamCORSHeaders pins that the wrapper's CORS headers are
+// the only ones a client sees. An upstream with its own CORS middleware used
+// to add a second Access-Control-Allow-Origin, which browsers reject.
+func TestProxyDropsUpstreamCORSHeaders(t *testing.T) {
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Access-Control-Allow-Origin", r.Header.Get("Origin"))
+		w.Header().Set("Access-Control-Allow-Credentials", "true")
+		_, _ = w.Write([]byte("ok"))
+	}))
+	defer backend.Close()
+	mux := http.NewServeMux()
+	if err := registerTarget(mux, &swag.Spec{InfoInstanceName: "CORSDupV1"}, backend.URL); err != nil {
+		t.Fatalf("registerTarget: %v", err)
+	}
+	req := httptest.NewRequest(http.MethodGet, "/corsdupv1/api/users", nil)
+	req.Header.Set("Origin", "http://localhost:3000")
+	rec := httptest.NewRecorder()
+	withCORS(mux).ServeHTTP(rec, req)
+
+	if got := rec.Header().Values("Access-Control-Allow-Origin"); len(got) != 1 || got[0] != "*" {
+		t.Fatalf("Access-Control-Allow-Origin = %q, want exactly [*]", got)
+	}
+	if got := rec.Header().Values("Access-Control-Allow-Credentials"); len(got) != 0 {
+		t.Fatalf("Access-Control-Allow-Credentials = %q, want none", got)
+	}
+	if rec.Body.String() != "ok" {
+		t.Fatalf("body = %q", rec.Body.String())
 	}
 }
 

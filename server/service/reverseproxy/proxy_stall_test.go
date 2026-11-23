@@ -54,7 +54,7 @@ func TestReverseProxyStalledCacheDoesNotStallClient(t *testing.T) {
 	}
 	defer close(stalled.release)
 
-	payload := bytes.Repeat([]byte("0123456789ABCDEF"), (cacheQueueDepth+4)*2048)
+	payload := bytes.Repeat([]byte("0123456789ABCDEF"), (cacheQueueMaxBytes/(16*2048)+4)*2048)
 	expectedHash := sha256.Sum256(payload)
 
 	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {

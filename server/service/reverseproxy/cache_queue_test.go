@@ -24,14 +24,14 @@ func TestCacheQueueConcurrentWriteAndClose(t *testing.T) {
 
 // TestCacheQueueWriteNeverBlocks pins the property the proxy depends on: a
 // cache.Save that does not read — a stalled backend — must not stop the copy
-// loop, so a write past the queue's depth is reported instead of blocking.
+// loop, so a write past the queue's byte limit is reported instead of blocking.
 func TestCacheQueueWriteNeverBlocks(t *testing.T) {
 	q := newCacheQueue()
 	chunk := bytes.Repeat([]byte("x"), 32*1024)
 
 	done := make(chan error, 1)
 	go func() {
-		for i := 0; i < cacheQueueDepth; i++ {
+		for i := 0; i < cacheQueueMaxBytes/len(chunk); i++ {
 			if _, err := q.Write(chunk); err != nil {
 				done <- err
 				return
@@ -44,10 +44,26 @@ func TestCacheQueueWriteNeverBlocks(t *testing.T) {
 	select {
 	case err := <-done:
 		if !errors.Is(err, errCacheQueueFull) {
-			t.Fatalf("write past the depth: err = %v, want errCacheQueueFull", err)
+			t.Fatalf("write past the limit: err = %v, want errCacheQueueFull", err)
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("Write blocked with no reader; a stalled cache would stall the client")
+	}
+}
+
+// TestCacheQueueLimitIsInBytes pins that many small chunks fit as long as
+// their total does: the limit used to count chunks, so a response that arrived
+// in small reads overflowed after a few KiB and was never cached.
+func TestCacheQueueLimitIsInBytes(t *testing.T) {
+	q := newCacheQueue()
+	chunk := bytes.Repeat([]byte("x"), 512)
+	for i := 0; i < cacheQueueMaxBytes/len(chunk); i++ {
+		if _, err := q.Write(chunk); err != nil {
+			t.Fatalf("write %d of small chunks: %v", i, err)
+		}
+	}
+	if _, err := q.Write(chunk); !errors.Is(err, errCacheQueueFull) {
+		t.Fatalf("write past the byte limit: err = %v, want errCacheQueueFull", err)
 	}
 }
 

@@ -20,6 +20,7 @@ import (
 
 	"github.com/go-sphere/httpx"
 	"github.com/go-sphere/sphere/server/httpz"
+	swaggerFiles "github.com/swaggo/files"
 	httpSwagger "github.com/swaggo/http-swagger"
 	"github.com/swaggo/swag"
 )
@@ -27,7 +28,9 @@ import (
 // Target represents a documentation target with its address and Swagger specification.
 //
 // Address is the base URL of the running API service and must have the form
-// http(s)://host[:port]. Spec is required and is only read, never modified; its
+// http(s)://host[:port], without a path: the proxied path is the spec's
+// operations under /<instance>/api, and the spec's own basePath and schemes are
+// replaced when its document is served. Spec is required and is only read, never modified; its
 // InstanceName (lowercased) becomes the route prefix and must be unique among
 // the targets, ignoring case. The UI's doc.json is read from the process-wide
 // swag registry under that instance name, which the swag-generated package
@@ -158,9 +161,9 @@ func NewWebServerWithEngine(conf Config, engine httpx.Engine) (*Web, error) {
 // proxies (with the same relaxed CORS wrapper as the standalone server) onto
 // any httpx.Registrar that supports mounting net/http handlers.
 //
-// The underlying http.ServeMux dispatches on the full request path, so r
-// must be a root group; to mount under a prefix, wrap the registrar's routes
-// with http.StripPrefix before calling Register. Only the catch-all
+// The underlying http.ServeMux dispatches on the full request path, and the
+// index page and the document's base path link to root-absolute URLs, so r
+// must be a root group: mounting under a prefix is not supported. Only the catch-all
 // "/*filepath" is registered — it also matches "/" on every official
 // adapter, and registering "/" alongside it makes gin's router panic. The
 // catch-all competes with other routes on the same engine (gin panics on
@@ -179,8 +182,8 @@ func (w *Web) Identifier() string {
 }
 
 // Start serves the documentation index, Swagger UI, and reverse-proxied APIs.
-// In standalone mode a Start after Stop returns nil without listening; in
-// engine mode (NewWebServerWithEngine) lifecycle is delegated to the engine,
+// In standalone mode a first Start after Stop returns nil without listening, and
+// any later Start returns an error; in engine mode (NewWebServerWithEngine) lifecycle is delegated to the engine,
 // so a restart returns httpx.ErrEngineClosed instead.
 //
 // In standalone mode Start validates the targets (returning an error for a nil
@@ -232,18 +235,30 @@ func (w *Web) Stop(ctx context.Context) error {
 func registerTarget(mux *http.ServeMux, spec *swag.Spec, target string) error {
 	targetURL, err := url.Parse(target)
 	if err != nil {
-		return fmt.Errorf("invalid target URL: %v", err)
+		return fmt.Errorf("docs: invalid target URL %q: %w", target, err)
 	}
 	// url.Parse accepts "localhost:8080" (scheme "localhost", empty host) and
 	// bare paths; without this check the misconfiguration only surfaces as
 	// per-request "unsupported protocol scheme" proxy failures.
 	if (targetURL.Scheme != "http" && targetURL.Scheme != "https") || targetURL.Host == "" {
-		return fmt.Errorf("invalid target URL %q: must be http(s)://host[:port]", target)
+		return fmt.Errorf("docs: invalid target URL %q: must be http(s)://host[:port]", target)
 	}
 
 	basePath := "/" + strings.ToLower(spec.InstanceName())
 
 	proxy := httputil.NewSingleHostReverseProxy(targetURL)
+	// withCORS answers for the whole docs server. An upstream that sets its own
+	// CORS headers would add a second Access-Control-Allow-Origin (and its own
+	// credentials flag), which browsers reject, so the wrapper's are the only
+	// ones that reach the client.
+	proxy.ModifyResponse = func(resp *http.Response) error {
+		for key := range resp.Header {
+			if strings.HasPrefix(http.CanonicalHeaderKey(key), "Access-Control-") {
+				delete(resp.Header, key)
+			}
+		}
+		return nil
+	}
 	proxyPath := path.Join(basePath, "api")
 	proxyHandler := http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
 		out := r.Clone(r.Context())
@@ -269,13 +284,65 @@ func registerTarget(mux *http.ServeMux, spec *swag.Spec, target string) error {
 
 	docPath := path.Join(basePath, "doc", "swagger")
 	name, description := resolveTarget(spec, target)
-	swaggerHandler := httpSwagger.Handler(httpSwagger.InstanceName(name))
+	swaggerHandler := swaggerUIHandler(name, docPath)
 	mux.Handle(docPath, swaggerHandler)
 	mux.Handle(docPath+"/", swaggerHandler)
 	// More specific than the UI subtree above, so it wins for this path only.
 	mux.Handle(docPath+"/doc.json", swaggerDocHandler(name, proxyPath, description))
 
 	return nil
+}
+
+// swaggerUIMu serializes the Swagger UI index handlers: each one writes the
+// prefix of the process-global swaggerFiles.Handler on its first request, which
+// is never read here but would be a data race between targets.
+var swaggerUIMu sync.Mutex
+
+// swaggerUIHandler serves one target's Swagger UI under docPath. Routing and
+// assets are handled here rather than by httpSwagger.Handler alone: that
+// handler serves assets through the process-global swaggerFiles.Handler and
+// takes its URL prefix from the first request any instance receives, so with
+// several targets the first one opened decided the prefix for all of them, and
+// the others lost their stylesheet and scripts or redirected to the wrong UI.
+// It also indexes a match of the request's RequestURI, which is empty on
+// adapters that build requests without one.
+func swaggerUIHandler(instanceName, docPath string) http.Handler {
+	ui := httpSwagger.Handler(httpSwagger.InstanceName(instanceName))
+	assets := swaggerFiles.NewHandler()
+	assets.Prefix = docPath + "/"
+	index := docPath + "/index.html"
+	return http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			rw.Header().Set("Allow", "GET, HEAD")
+			http.Error(rw, http.StatusText(http.StatusMethodNotAllowed), http.StatusMethodNotAllowed)
+			return
+		}
+		rest, _ := strings.CutPrefix(r.URL.Path, docPath)
+		rest = strings.TrimPrefix(rest, "/")
+		switch rest {
+		case "":
+			http.Redirect(rw, r, index, http.StatusFound)
+		case "index.html":
+			out := r.Clone(r.Context())
+			out.Method = http.MethodGet
+			out.RequestURI = index
+			swaggerUIMu.Lock()
+			defer swaggerUIMu.Unlock()
+			ui(rw, out)
+		default:
+			switch path.Ext(rest) {
+			case ".css":
+				rw.Header().Set("Content-Type", "text/css; charset=utf-8")
+			case ".js":
+				rw.Header().Set("Content-Type", "application/javascript")
+			case ".png":
+				rw.Header().Set("Content-Type", "image/png")
+			case ".json":
+				rw.Header().Set("Content-Type", "application/json; charset=utf-8")
+			}
+			assets.ServeHTTP(rw, r)
+		}
+	})
 }
 
 // swaggerDocHandler serves the target's Swagger document with the fields that
@@ -310,6 +377,10 @@ func swaggerDocHandler(instanceName, proxyPath, description string) http.Handler
 		}
 		doc["host"] = ""
 		doc["basePath"] = proxyPath
+		// The UI calls back into this server over whatever scheme the page was
+		// loaded with; a scheme list copied from the target (["https"]) would
+		// send "Try it out" to https on a plain-http docs server.
+		delete(doc, "schemes")
 		if info, ok := doc["info"].(map[string]any); ok {
 			if current, _ := info["description"].(string); current == "" {
 				info["description"] = description

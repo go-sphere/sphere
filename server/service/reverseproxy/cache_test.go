@@ -16,6 +16,7 @@ import (
 
 	"github.com/go-sphere/sphere/cache"
 	"github.com/go-sphere/sphere/storage"
+	"github.com/go-sphere/sphere/storage/storageerr"
 )
 
 // TestCommonCache_SaveAndLoad tests the cache save and load operations
@@ -144,6 +145,67 @@ func TestCommonCache_Delete(t *testing.T) {
 	_, _, err = cache.Load(ctx, "delete-key")
 	if err == nil {
 		t.Error("Expected error when loading deleted key, got nil")
+	}
+}
+
+// TestCommonCache_LostBodyIsAMissAndDropsTheHeader pins that headers whose body
+// object is gone read as a miss, matching both ErrCacheNotFound and the
+// storage's not-found error, and that the dangling header is removed. It used
+// to be a plain storage error, logged at ERROR on every request for a key that
+// is never saved again.
+func TestCommonCache_LostBodyIsAMissAndDropsTheHeader(t *testing.T) {
+	cache := setupTestCache(t)
+	ctx := t.Context()
+	if err := cache.Save(ctx, "lost", http.Header{"Content-Type": {"text/plain"}}, strings.NewReader("body")); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	// Another instance's cleanup removes the body object but not the header.
+	if err := cache.storage.DeleteFile(ctx, storageObjectName("lost")); err != nil {
+		t.Fatalf("DeleteFile: %v", err)
+	}
+
+	_, _, err := cache.Load(ctx, "lost")
+	if !errors.Is(err, ErrCacheNotFound) || !errors.Is(err, storageerr.ErrNotFound) {
+		t.Fatalf("Load = %v, want a miss matching ErrCacheNotFound and storageerr.ErrNotFound", err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if _, found, _ := cache.cache.Get(ctx, "lost"); !found {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the dangling header was not removed")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// TestCommonCache_DeleteHonoursContextWhileSaving pins that a Delete queued
+// behind a long Save gives up when its context ends instead of waiting for the
+// Save, which holds the key for as long as the body takes to arrive.
+func TestCommonCache_DeleteHonoursContextWhileSaving(t *testing.T) {
+	cache := setupTestCache(t)
+	pr, pw := io.Pipe()
+	saved := make(chan error, 1)
+	go func() {
+		saved <- cache.Save(context.Background(), "slow", http.Header{}, pr)
+	}()
+	// Let the Save take the key and block on its body.
+	time.Sleep(100 * time.Millisecond)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	begin := time.Now()
+	if err := cache.Delete(ctx, "slow"); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Delete = %v, want the context's deadline", err)
+	}
+	if took := time.Since(begin); took > 2*time.Second {
+		t.Fatalf("Delete took %v while a Save held the key", took)
+	}
+
+	_ = pw.Close()
+	if err := <-saved; err != nil {
+		t.Fatalf("Save: %v", err)
 	}
 }
 

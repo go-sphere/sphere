@@ -134,7 +134,10 @@ type Option = func(*Options)
 // defaultCacheKey keys uncredentialed GET requests on the inbound Host followed
 // by the request URI. Requests carrying Authorization or Cookie return "" so
 // credentialed callers bypass shared cached responses and fetch directly from
-// upstream (matching defaultResponseCacheCheck on the write side). The Host
+// upstream (matching defaultResponseCacheCheck on the write side). So do
+// requests carrying Range: the cache stores whole 200 responses and replays
+// them whole, so a ranged request answered from it would get the full body
+// instead of the 206 an uncached one gets. The Host
 // belongs in the key because the client chooses it and the proxy forwards it
 // upstream as X-Forwarded-Host: an upstream that builds URLs from that header
 // would otherwise let one request with a forged Host store the response every
@@ -144,6 +147,9 @@ func defaultCacheKey(request *http.Request) string {
 		return ""
 	}
 	if len(request.Header.Values("Authorization")) > 0 || len(request.Header.Values("Cookie")) > 0 {
+		return ""
+	}
+	if request.Header.Get("Range") != "" {
 		return ""
 	}
 	return request.Host + request.URL.RequestURI()
@@ -203,7 +209,46 @@ func defaultResponseCacheCheck(resp *http.Response) bool {
 	if hasUncacheableDirective(resp.Header.Values("Cache-Control")) {
 		return false
 	}
+	if expiresForbidsStorage(resp) {
+		return false
+	}
 	return varyIsCacheable(resp.Header.Values("Vary"))
+}
+
+// expiresForbidsStorage reports whether Expires marks the response as already
+// stale. Cache-Control: max-age or s-maxage takes precedence over Expires, so
+// it is consulted only without them. A value that is not a valid HTTP date
+// (including "0") means stale too, as RFC 9111 says. The date is measured from
+// the response's Date header, or the current time when that is absent or
+// unreadable.
+func expiresForbidsStorage(resp *http.Response) bool {
+	expires := resp.Header.Values("Expires")
+	if len(expires) == 0 || hasMaxAge(resp.Header.Values("Cache-Control")) {
+		return false
+	}
+	at, err := http.ParseTime(expires[0])
+	if err != nil {
+		return true
+	}
+	now := time.Now()
+	if date, err := http.ParseTime(resp.Header.Get("Date")); err == nil {
+		now = date
+	}
+	return !at.After(now)
+}
+
+// hasMaxAge reports whether Cache-Control carries max-age or s-maxage.
+func hasMaxAge(values []string) bool {
+	for _, value := range values {
+		for directive := range strings.SplitSeq(value, ",") {
+			name, _, _ := strings.Cut(strings.TrimSpace(directive), "=")
+			switch strings.ToLower(strings.TrimSpace(name)) {
+			case "max-age", "s-maxage":
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // hasUncacheableDirective reports whether Cache-Control forbids shared storage
@@ -410,68 +455,14 @@ func CreateCacheReverseProxy(cache Cache, opts ...Option) (*httputil.ReverseProx
 			// misses for the same key both claim it and race their saves.
 			return nil // already being cached, do not cache again
 		}
-		clientPipeReader, clientPipeWriter := io.Pipe()
 		cacheBody := newCacheQueue()
-
-		originalBody := resp.Body
-		resp.Body = clientPipeReader
-
-		// goroutine to copy response body to both client and cache
-		safe.Go(func() {
-			defer func() {
-				ignoreCloseError(originalBody.Close)
-				ignoreCloseError(clientPipeWriter.Close)
-				cacheBody.CloseWithError(nil)
-			}()
-			// The two sinks are written separately rather than through an
-			// io.MultiWriter. A MultiWriter fails as a whole as soon as either
-			// side errors, which meant a failing cache write aborted the copy to
-			// the client: the client kept its 200 and a truncated body, directly
-			// contradicting the promise below that a cache failure does not
-			// affect it. A cache backend that rejects the write outright — a
-			// full disk, an expired credential, an invalid key — reads nothing
-			// at all, so this was reachable on the very first chunk.
-			//
-			// The cache side is written through a bounded queue rather than a
-			// pipe for the same reason, extended to a backend that is merely
-			// slow: the queue's Write never blocks, so Save's pace cannot become
-			// the client's.
-			bufPtr, _ := copyBufPool.Get().(*[]byte)
-			if bufPtr == nil {
-				b := make([]byte, 32*1024)
-				bufPtr = &b
-			}
-			defer copyBufPool.Put(bufPtr)
-			buf := *bufPtr
-			cacheBroken := false
-			for {
-				n, readErr := originalBody.Read(buf)
-				if n > 0 {
-					if _, err := clientPipeWriter.Write(buf[:n]); err != nil {
-						// The client is gone; the cache entry would be partial.
-						cacheBody.CloseWithError(err)
-						return
-					}
-					if !cacheBroken {
-						if _, err := cacheBody.Write(buf[:n]); err != nil {
-							// Give up on caching, keep serving the client. The
-							// reader side reports the failure through Save.
-							cacheBroken = true
-							cacheBody.CloseWithError(err)
-						}
-					}
-				}
-				if readErr != nil {
-					if readErr != io.EOF {
-						_ = clientPipeWriter.CloseWithError(readErr)
-						if !cacheBroken {
-							cacheBody.CloseWithError(readErr)
-						}
-					}
-					return
-				}
-			}
-		})
+		// The body is teed on the proxy's own read path rather than by a helper
+		// goroutine: net/http fills res.Trailer when the body reaches EOF, while
+		// httputil.ReverseProxy is still reading that map, so a second reader of the
+		// upstream body races with it. The cache side goes through a queue whose
+		// Write never blocks, so a failing or slow cache backend cannot abort or
+		// throttle the copy to the client.
+		resp.Body = &teeBody{src: resp.Body, queue: cacheBody}
 
 		// Snapshot before ModifyResponse returns: net/http may mutate resp.Header
 		// or cancel resp.Request.Context() once the response starts writing.
@@ -644,4 +635,41 @@ func ServeCacheReverseProxy(cache Cache, proxy *httputil.ReverseProxy, opts ...S
 		}
 		proxy.ServeHTTP(w, r)
 	}
+}
+
+// errClientGone ends the cache stream when the proxy closes the body before
+// reading it to the end, which it does when the client went away.
+var errClientGone = errors.New("reverseproxy: response body closed before it was fully read")
+
+// teeBody copies every chunk the proxy reads from the upstream body into the
+// cache queue. It runs on the proxy's own goroutine, so the upstream body keeps
+// a single reader. A queue that rejects a chunk is abandoned (the reader side
+// reports why through Save) while the client's stream carries on.
+type teeBody struct {
+	src    io.ReadCloser
+	queue  *cacheQueue
+	broken bool
+}
+
+func (t *teeBody) Read(p []byte) (int, error) {
+	n, err := t.src.Read(p)
+	if n > 0 && !t.broken {
+		if _, wErr := t.queue.Write(p[:n]); wErr != nil {
+			t.broken = true
+			t.queue.CloseWithError(wErr)
+		}
+	}
+	if err == io.EOF {
+		t.queue.CloseWithError(nil)
+	} else if err != nil {
+		t.queue.CloseWithError(err)
+	}
+	return n, err
+}
+
+func (t *teeBody) Close() error {
+	// A partial entry must not be saved: ending with an error discards it. A
+	// stream that already ended cleanly keeps its nil.
+	t.queue.CloseWithError(errClientGone)
+	return t.src.Close()
 }
