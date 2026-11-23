@@ -113,6 +113,9 @@ func (c *Client) UploadLocalFile(ctx context.Context, file string, key string) (
 // IsFileExists checks whether a file exists in the cache storage.
 // A missing or expired key reports (false, nil).
 func (c *Client) IsFileExists(ctx context.Context, key string) (bool, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	key, err := storage.NormalizeKey(key)
 	if err != nil {
 		return false, err
@@ -127,6 +130,9 @@ func (c *Client) IsFileExists(ctx context.Context, key string) (bool, error) {
 // MIME is empty for a key whose extension is missing or unknown to mime.TypeByExtension;
 // callers that need a Content-Type have to sniff the bytes or supply their own.
 func (c *Client) DownloadFile(ctx context.Context, key string) (storage.DownloadResult, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	key, err := storage.NormalizeKey(key)
 	if err != nil {
 		return storage.DownloadResult{}, err
@@ -149,6 +155,9 @@ func (c *Client) DownloadFile(ctx context.Context, key string) (storage.Download
 // missing key succeeds depends on the cache's Del; the drivers in the cache
 // packages treat it as a no-op.
 func (c *Client) DeleteFile(ctx context.Context, key string) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	key, err := storage.NormalizeKey(key)
 	if err != nil {
 		return err
@@ -168,6 +177,9 @@ func (c *Client) DeleteFile(ctx context.Context, key string) error {
 // half happened. A retry is safe — the copy is idempotent — but a caller must
 // not read the error as "the destination was not written".
 func (c *Client) MoveFile(ctx context.Context, sourceKey string, destinationKey string, overwrite bool) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	sourceKey, err := storage.NormalizeKey(sourceKey)
 	if err != nil {
 		return err
@@ -210,6 +222,9 @@ func (c *Client) MoveFile(ctx context.Context, sourceKey string, destinationKey 
 // its entry replaced even though overwrite is false. The guarantee holds
 // against a single writer; concurrent writers need external coordination.
 func (c *Client) CopyFile(ctx context.Context, sourceKey string, destinationKey string, overwrite bool) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	sourceKey, err := storage.NormalizeKey(sourceKey)
 	if err != nil {
 		return err

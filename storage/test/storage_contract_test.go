@@ -865,6 +865,62 @@ func TestStorageUploadLocalFileDoesNotSniffLocalExtension(t *testing.T) {
 	}
 }
 
+// TestStorageUploadFileFromPartlyReadSeeker pins that a seekable reader that
+// has already been read from uploads only what is left, on every driver. The
+// qiniu SDK rewinds a seekable body to its start before sending it, so that
+// driver used to store the bytes already consumed as well.
+func TestStorageUploadFileFromPartlyReadSeeker(t *testing.T) {
+	for _, factory := range storageFactories() {
+		t.Run(factory.name, func(t *testing.T) {
+			ctx := t.Context()
+			store := factory.new(t)
+
+			r := strings.NewReader("HEADERpayload")
+			if _, err := io.ReadFull(r, make([]byte, len("HEADER"))); err != nil {
+				t.Fatalf("ReadFull: %v", err)
+			}
+			if _, err := store.UploadFile(ctx, r, "seek/offset.bin"); err != nil {
+				t.Fatalf("UploadFile() error = %v", err)
+			}
+			if got := readStorageFile(t, ctx, store, "seek/offset.bin"); got != "payload" {
+				t.Fatalf("stored %q, want only the unread remainder %q", got, "payload")
+			}
+		})
+	}
+}
+
+// TestStorageNilContextIsBackground pins that every operation treats a nil
+// context as context.Background, on every driver. Some drivers used to guard
+// only a few methods, so a nil ctx failed elsewhere inside the SDK.
+func TestStorageNilContextIsBackground(t *testing.T) {
+	for _, factory := range storageFactories() {
+		t.Run(factory.name, func(t *testing.T) {
+			store := factory.new(t)
+			var nilCtx context.Context
+			if _, err := store.UploadFile(nilCtx, strings.NewReader("data"), "nil/a.txt"); err != nil {
+				t.Fatalf("UploadFile(nil ctx) error = %v", err)
+			}
+			if ok, err := store.IsFileExists(nilCtx, "nil/a.txt"); err != nil || !ok {
+				t.Fatalf("IsFileExists(nil ctx) = %v, %v; want true, nil", ok, err)
+			}
+			res, err := store.DownloadFile(nilCtx, "nil/a.txt")
+			if err != nil {
+				t.Fatalf("DownloadFile(nil ctx) error = %v", err)
+			}
+			_ = res.Reader.Close()
+			if err := store.CopyFile(nilCtx, "nil/a.txt", "nil/b.txt", false); err != nil {
+				t.Fatalf("CopyFile(nil ctx) error = %v", err)
+			}
+			if err := store.MoveFile(nilCtx, "nil/b.txt", "nil/c.txt", false); err != nil {
+				t.Fatalf("MoveFile(nil ctx) error = %v", err)
+			}
+			if err := store.DeleteFile(nilCtx, "nil/c.txt"); err != nil {
+				t.Fatalf("DeleteFile(nil ctx) error = %v", err)
+			}
+		})
+	}
+}
+
 func TestStorageMoveNoOverwriteRejectsExistingDestination(t *testing.T) {
 	for _, factory := range storageFactories() {
 		t.Run(factory.name, func(t *testing.T) {

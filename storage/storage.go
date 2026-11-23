@@ -81,9 +81,11 @@ const (
 	UploadNamingStrategyRandomExt UploadNamingStrategy = "random_ext"
 	// UploadNamingStrategyHashExt names the file with the hex MD5 of the
 	// file's sanitized base name plus its extension, so the same base name
-	// always maps to the same key.
+	// always maps to the same key. A deterministic key is shared by everyone who
+	// uploads that name; see UploadAuthorizer for what happens on a repeat.
 	UploadNamingStrategyHashExt UploadNamingStrategy = "hash_ext"
-	// UploadNamingStrategyOriginal keeps the base name of the original file.
+	// UploadNamingStrategyOriginal keeps the base name of the original file. Like
+	// UploadNamingStrategyHashExt it is deterministic: see UploadAuthorizer.
 	UploadNamingStrategyOriginal UploadNamingStrategy = "original"
 )
 
@@ -109,6 +111,15 @@ type UploadAuthorizer interface {
 	// The returned File.Key is final: the client uploads to it and the caller
 	// should persist it. An empty or invalid req.FileName, or a req.Dir that is
 	// absolute or escapes upward, is an error.
+	//
+	// With a deterministic naming strategy (UploadNamingStrategyOriginal or
+	// UploadNamingStrategyHashExt) two authorizations for the same file name
+	// carry the same key, and what a repeat upload does depends on the driver:
+	// qiniu authorizes insert-only uploads, so the second one fails, while s3 and
+	// the fileserver adapter replace the existing object. Whoever can obtain an
+	// authorization can therefore overwrite another user's file of the same name
+	// there. Use the default UploadNamingStrategyRandomExt, or put a per-user
+	// directory in req.Dir, wherever uploaders do not trust each other.
 	GenerateUploadAuth(ctx context.Context, req UploadAuthRequest) (UploadAuthResult, error)
 }
 

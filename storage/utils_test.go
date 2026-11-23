@@ -1,9 +1,12 @@
 package storage
 
 import (
+	"errors"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/go-sphere/sphere/storage/storageerr"
 )
 
 func TestResolveUploadTTL(t *testing.T) {
@@ -36,6 +39,32 @@ func TestResolveUploadTTL(t *testing.T) {
 				t.Fatalf("ResolveUploadTTL(%v, %v, %v) = %v, want %v", tt.reqTTL, tt.configTTL, defaultTTL, got, tt.want)
 			}
 		})
+	}
+}
+
+// TestInvalidUploadNamesMatchErrFileNameInvalid pins that an invalid
+// client-supplied name or directory matches storageerr.ErrFileNameInvalid, so an
+// upload authorization built from client input renders as 400 and not as a 500,
+// while a bad deployment-configured prefix_dir stays a plain error.
+func TestInvalidUploadNamesMatchErrFileNameInvalid(t *testing.T) {
+	_, nameErr := BuildUploadFileName("../x.png", UploadNamingStrategyOriginal)
+	_, blankErr := BuildUploadFileName("  ", UploadNamingStrategyOriginal)
+	_, absErr := JoinUploadKey("", "", "/abs.png")
+	_, bizErr := JoinUploadKey("", "../up", "a.png")
+	_, bizAbsErr := JoinUploadKey("", "/abs", "a.png")
+	for name, err := range map[string]error{"traversal": nameErr, "blank": blankErr, "absolute": absErr, "biz_dir parent": bizErr, "biz_dir absolute": bizAbsErr} {
+		if !errors.Is(err, storageerr.ErrFileNameInvalid) {
+			t.Errorf("%s: error %v does not match ErrFileNameInvalid", name, err)
+		}
+	}
+	if err := nameErr; err == nil || err.Error() != "invalid file_name" {
+		t.Errorf("message = %v, want the original text", err)
+	}
+	if _, err := JoinUploadKey("../prefix", "", "a.png"); err == nil || errors.Is(err, storageerr.ErrFileNameInvalid) {
+		t.Errorf("a bad prefix_dir is configuration, not a client error: %v", err)
+	}
+	if _, err := BuildUploadFileName("a.png", UploadNamingStrategy("nope")); err == nil || errors.Is(err, storageerr.ErrFileNameInvalid) {
+		t.Errorf("an unknown strategy is configuration, not a client error: %v", err)
 	}
 }
 

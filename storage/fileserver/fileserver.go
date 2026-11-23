@@ -1,6 +1,7 @@
 package fileserver
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"io"
@@ -278,16 +279,19 @@ func (a *FileServer) RegisterFileDownloader(route httpx.Router) {
 		}
 		// This endpoint serves user-uploaded bytes under a content type derived from
 		// the key's extension, so .html and .svg come back as text/html and
-		// image/svg+xml and execute on the origin serving GetBase. nosniff stops the
-		// browser from upgrading an unknown or absent type into something
-		// executable, and attachment disposition stops the declared type from
-		// rendering at all. See WithInlineDownload for opting out.
+		// image/svg+xml and execute on the origin serving GetBase. A key with no
+		// type of its own is served as application/octet-stream: left empty,
+		// net/http would sniff the body and label uploaded HTML text/html on the
+		// server side, where nosniff cannot help. nosniff stops the browser from
+		// upgrading the type further, and attachment disposition stops the
+		// declared type from rendering at all. See WithInlineDownload for opting
+		// out.
 		ctx.SetHeader("X-Content-Type-Options", "nosniff")
 		if !inlineDownload {
 			ctx.SetHeader("Content-Disposition", contentDisposition(filename))
 		}
 		// result.Reader is expected to be closed by httpx.DataFromReader, so we don't close it here.
-		return ctx.DataFromReader(200, result.MIME, result.Reader, result.Size)
+		return ctx.DataFromReader(200, cmp.Or(result.MIME, "application/octet-stream"), result.Reader, result.Size)
 	})
 }
 

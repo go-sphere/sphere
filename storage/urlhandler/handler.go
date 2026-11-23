@@ -1,21 +1,24 @@
 package urlhandler
 
 import (
+	"errors"
 	"fmt"
 	"net/url"
 	"path"
 	"strings"
+
+	"github.com/go-sphere/sphere/storage"
 )
 
 // ErrHostVerificationFailed is returned in strict mode when a URL's host
 // (with default ports for http/https considered equal) or path prefix does not
 // match the public base.
-var ErrHostVerificationFailed = fmt.Errorf("not verify host")
+var ErrHostVerificationFailed = errors.New("not verify host")
 
-// ErrInvalidKeyPath is returned when an extracted key contains a ".." path
-// segment. Every storage driver refuses such keys, so persisting one would
+// ErrInvalidKeyPath is returned when an extracted key is one no storage driver
+// accepts (a ".." path segment, a NUL byte). Persisting such a key would
 // diverge from the object it can never address.
-var ErrInvalidKeyPath = fmt.Errorf("invalid key path")
+var ErrInvalidKeyPath = errors.New("invalid key path")
 
 // Handler provides URL generation and key extraction for storage backends.
 // It manages the relationship between storage keys and their public URLs.
@@ -70,7 +73,9 @@ func NewHandler(public string) (*Handler, error) {
 // result round-trips through ExtractKeyFromURL. Keys that already look like
 // http:// or https:// are
 // returned unchanged. It returns "" for an empty key, for a key containing a
-// ".." segment, and when joining fails. The handler ignores params.
+// ".." segment or a NUL byte (a key storage.NormalizeKey rejects). Other keys
+// are put in normalized form first, so "a/./b" and "a//b" give the URL of
+// "a/b". The handler ignores params.
 func (n *Handler) GenerateURL(key string, params ...url.Values) string {
 	return n.generateURL(key)
 }
@@ -93,11 +98,12 @@ func (n *Handler) generateURL(key string) string {
 	if n == nil {
 		return ""
 	}
-	key = strings.TrimLeft(key, "/")
-	if key == "" || strings.ContainsRune(key, '\x00') || containsRelativeSegment(key) {
-		// No storage driver accepts ".", "..", or NUL-carrying keys, so refuse
-		// to mint a URL for them instead of emitting one that addresses the
-		// wrong origin/path.
+	// The URL addresses the key the drivers store the object under, so the same
+	// rule applies here: a key no driver accepts ("..", NUL, nothing) gets no
+	// URL, and one that normalizes ("a/./b", "a//b") gets the URL of its
+	// normalized form instead of one that maps back to a different key.
+	key, err := storage.NormalizeKey(key)
+	if err != nil {
 		return ""
 	}
 	// Escape each segment directly so a literal "%" or "?"/"#" in a key
@@ -106,17 +112,9 @@ func (n *Handler) generateURL(key string) string {
 	var sb strings.Builder
 	sb.Grow(len(n.publicURLBase) + 1 + len(key))
 	sb.WriteString(n.publicURLBase)
-	wroteSegment := false
 	for segment := range strings.SplitSeq(key, "/") {
-		if segment == "" {
-			continue
-		}
 		sb.WriteByte('/')
 		sb.WriteString(url.PathEscape(segment))
-		wroteSegment = true
-	}
-	if !wroteSegment {
-		return ""
 	}
 	return sb.String()
 }
@@ -131,8 +129,10 @@ func (n *Handler) generateURL(key string) string {
 // host must match the public base and the path must be under that base;
 // otherwise ErrHostVerificationFailed is returned. When strict is false, any
 // non-empty host is accepted, the base path is stripped when the path starts
-// with it, and otherwise the whole path becomes the key. A key with a ".",
-// "..", or NUL byte fails with ErrInvalidKeyPath.
+// with it, and otherwise the whole path becomes the key. The key is returned in
+// the normalized form storage.NormalizeKey gives it ("a//b/" becomes "a/b"), so
+// it equals the key UploadFile returned for the object. A key with a ".." segment
+// or a NUL byte fails with ErrInvalidKeyPath.
 func (n *Handler) ExtractKeyFromURLWithMode(uri string, strict bool) (string, error) {
 	if uri == "" {
 		return "", nil
@@ -144,14 +144,7 @@ func (n *Handler) ExtractKeyFromURLWithMode(uri string, strict bool) (string, er
 		if hasSchemePrefix(uri) {
 			return "", fmt.Errorf("urlhandler: unsupported URL scheme in %q", uri)
 		}
-		key := strings.TrimLeft(uri, "/")
-		// Same refusal as the full-URL branch below: a ".", "..", or NUL-carrying
-		// key can never address an object, so persisting it only produces a
-		// dirty value that later storage calls fail on.
-		if strings.ContainsRune(key, '\x00') || containsRelativeSegment(key) {
-			return "", ErrInvalidKeyPath
-		}
-		return key, nil
+		return normalizeExtracted(strings.TrimLeft(uri, "/"))
 	}
 
 	u, err := url.Parse(uri)
@@ -182,24 +175,22 @@ func (n *Handler) ExtractKeyFromURLWithMode(uri string, strict bool) (string, er
 	if err != nil {
 		return "", err
 	}
-	key = strings.TrimLeft(key, "/")
-	if strings.ContainsRune(key, '\x00') || containsRelativeSegment(key) {
-		// Drivers reject ".", "..", and NUL (storage.NormalizeKey), so a key
-		// extracted here could never address an object.
-		return "", ErrInvalidKeyPath
-	}
-	return key, nil
+	return normalizeExtracted(strings.TrimLeft(key, "/"))
 }
 
-// containsRelativeSegment reports whether a decoded key contains a "." or ".."
-// path segment (or its encoded alias, which PathUnescape has already folded).
-func containsRelativeSegment(key string) bool {
-	for segment := range strings.SplitSeq(key, "/") {
-		if segment == "." || segment == ".." {
-			return true
-		}
+// normalizeExtracted returns the key storage.NormalizeKey makes of a key read
+// from a URL, so it equals the key UploadFile returned for the object; an empty
+// key (the URL addressed the base itself) stays empty. A key the drivers refuse,
+// which could never address an object, fails with ErrInvalidKeyPath.
+func normalizeExtracted(key string) (string, error) {
+	if key == "" {
+		return "", nil
 	}
-	return false
+	normalized, err := storage.NormalizeKey(key)
+	if err != nil {
+		return "", ErrInvalidKeyPath
+	}
+	return normalized, nil
 }
 
 // ExtractKeyFromURL extracts the storage key from a URL with strict host verification enabled.

@@ -169,6 +169,48 @@ func TestFileServerDownloadIsNotRenderable(t *testing.T) {
 	}
 }
 
+// TestFileServerDownloadWithoutKnownTypeIsOctetStream pins that a key whose
+// extension names no type is served as application/octet-stream. With no
+// Content-Type set, net/http sniffs the body and labels uploaded HTML as
+// text/html on the server side, where nosniff cannot help; with
+// WithInlineDownload it would then render on the serving origin.
+func TestFileServerDownloadWithoutKnownTypeIsOctetStream(t *testing.T) {
+	engine, handler := newEngine(t)
+	server := httptest.NewServer(handler)
+	defer server.Close()
+
+	tokenCache := memory.NewByteCache()
+	t.Cleanup(func() { _ = tokenCache.Close() })
+	fileServer, err := fileserver.NewCDNAdapter(
+		fileserver.Config{
+			PutBase:      server.URL + "/upload",
+			GetBase:      server.URL + "/files",
+			UploadNaming: storage.UploadNamingStrategyOriginal,
+		},
+		tokenCache,
+		newInMemoryStorage(t),
+		fileserver.WithInlineDownload(),
+	)
+	if err != nil {
+		t.Fatalf("NewCDNAdapter() error = %v", err)
+	}
+	fileServer.RegisterFileDownloader(engine.Group("/files"))
+
+	for _, key := range []string{"blob", "page.unknownext"} {
+		if _, err = fileServer.UploadFile(context.Background(), strings.NewReader("<html><script>alert(1)</script></html>"), key); err != nil {
+			t.Fatalf("UploadFile(%q) error = %v", key, err)
+		}
+		resp, err := server.Client().Get(server.URL + "/files/" + key)
+		if err != nil {
+			t.Fatalf("GET %q: %v", key, err)
+		}
+		_ = resp.Body.Close()
+		if got := resp.Header.Get("Content-Type"); got != "application/octet-stream" {
+			t.Errorf("Content-Type for %q = %q, want application/octet-stream", key, got)
+		}
+	}
+}
+
 // TestFileServerInlineDownloadOptOut pins that the attachment default is
 // escapable for deployments that serve GetBase from a session-free origin.
 func TestFileServerInlineDownloadOptOut(t *testing.T) {

@@ -160,9 +160,21 @@ func TestHandler_GenerateURL(t *testing.T) {
 			key:  ".",
 			want: "",
 		},
+		// Keys are put in the normalized form the drivers store them under, so
+		// the URL of "images/./a.png" is the URL of "images/a.png".
 		{
-			name: "dot segment is refused",
+			name: "dot segment is normalized",
 			key:  "images/./a.png",
+			want: "http://localhost:8080/images/a.png",
+		},
+		{
+			name: "repeated separators are normalized",
+			key:  "images//a.png",
+			want: "http://localhost:8080/images/a.png",
+		},
+		{
+			name: "dotdot segment is refused",
+			key:  "images/../a.png",
 			want: "",
 		},
 		{
@@ -456,13 +468,26 @@ func TestHandler_ExtractKeyFromURLWithMode(t *testing.T) {
 			want:      "test.jpg",
 			wantErr:   false,
 		},
+		// The extracted key equals what UploadFile returned for the object.
 		{
-			name:      "dot segment rejected",
+			name:      "dot segment is normalized",
 			publicURL: "http://localhost:8080",
 			uri:       "http://localhost:8080/./test.png",
 			strict:    true,
-			want:      "",
-			wantErr:   true,
+			want:      "test.png",
+		},
+		{
+			name:      "repeated separators and trailing slash are normalized",
+			publicURL: "http://localhost:8080",
+			uri:       "http://localhost:8080/a//b/",
+			strict:    true,
+			want:      "a/b",
+		},
+		{
+			name:      "key without a URL is normalized",
+			publicURL: "http://localhost:8080",
+			uri:       "/a//b/",
+			want:      "a/b",
 		},
 		{
 			name:      "encoded NUL byte rejected",

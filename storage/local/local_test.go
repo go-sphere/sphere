@@ -12,6 +12,31 @@ import (
 	"github.com/go-sphere/sphere/storage/storageerr"
 )
 
+// TestClient_OverlongNameIsMissing pins that a key with a path component
+// longer than the filesystem allows reads as missing, like any other key that
+// names nothing, instead of failing with a raw I/O error that the download
+// route would answer with a 500.
+func TestClient_OverlongNameIsMissing(t *testing.T) {
+	client, err := NewClient(Config{RootDir: t.TempDir()})
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	key := strings.Repeat("a", 300)
+
+	if _, err := client.DownloadFile(t.Context(), key); !errors.Is(err, storageerr.ErrNotFound) {
+		t.Errorf("DownloadFile error = %v, want ErrNotFound", err)
+	}
+	if ok, err := client.IsFileExists(t.Context(), key); err != nil || ok {
+		t.Errorf("IsFileExists = %v, %v; want false, nil", ok, err)
+	}
+}
+
+// fixFilePath is the path half of resolveKeyPath, which the tests below pin.
+func (c *Client) fixFilePath(key string) (string, error) {
+	filePath, _, err := c.resolveKeyPath(key)
+	return filePath, err
+}
+
 func TestClient_fixFilePath(t *testing.T) {
 	tmpDir := t.TempDir()
 	rootDir := filepath.Join(tmpDir, "data")
@@ -468,6 +493,82 @@ func TestClient_CopySameKeyAndNonRegularDestination(t *testing.T) {
 		if strings.HasPrefix(entry.Name(), tmpFilePrefix) {
 			t.Fatalf("unexpected temp file %q left in root", entry.Name())
 		}
+	}
+}
+
+// TestClient_ReservedTempPrefixIsRejected pins that a key whose base name uses
+// the prefix of the driver's temporary files is refused on every write path.
+// ListFiles hides such names, so an object stored under one would exist, be
+// downloadable, and never appear in a listing.
+func TestClient_ReservedTempPrefixIsRejected(t *testing.T) {
+	client, err := NewClient(Config{RootDir: t.TempDir()})
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	ctx := t.Context()
+	const reserved = "d/" + tmpFilePrefix + "report.txt"
+	if _, err := client.UploadFile(ctx, strings.NewReader("x"), reserved); !errors.Is(err, storageerr.ErrFileNameInvalid) {
+		t.Errorf("UploadFile(%q) error = %v, want ErrFileNameInvalid", reserved, err)
+	}
+	if _, err := client.UploadFile(ctx, strings.NewReader("x"), "d/ok.txt"); err != nil {
+		t.Fatalf("UploadFile: %v", err)
+	}
+	if err := client.CopyFile(ctx, "d/ok.txt", reserved, true); !errors.Is(err, storageerr.ErrFileNameInvalid) {
+		t.Errorf("CopyFile to %q error = %v, want ErrFileNameInvalid", reserved, err)
+	}
+	if err := client.MoveFile(ctx, "d/ok.txt", reserved, true); !errors.Is(err, storageerr.ErrFileNameInvalid) {
+		t.Errorf("MoveFile to %q error = %v, want ErrFileNameInvalid", reserved, err)
+	}
+	// The prefix is only reserved for the file name, not for a directory.
+	if _, err := client.UploadFile(ctx, strings.NewReader("x"), tmpFilePrefix+"dir/a.txt"); err != nil {
+		t.Errorf("UploadFile under a directory with the prefix error = %v, want it allowed", err)
+	}
+}
+
+// TestClient_KeyReplacesEmptyLeftoverDirectory pins that deleting the objects
+// under a key does not block that key from being used afterwards. Their
+// directories stay behind, so uploading "p/q" after deleting "p/q/r.txt" used to
+// fail with "destination exists and is not a regular file", which no object store
+// does. A directory that still holds an object is not replaced.
+func TestClient_KeyReplacesEmptyLeftoverDirectory(t *testing.T) {
+	client, err := NewClient(Config{RootDir: t.TempDir()})
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	ctx := t.Context()
+	put := func(key string) {
+		t.Helper()
+		if _, err := client.UploadFile(ctx, strings.NewReader(key), key); err != nil {
+			t.Fatalf("UploadFile(%q) error = %v", key, err)
+		}
+	}
+
+	put("p/q/r.txt")
+	if err := client.DeleteFile(ctx, "p/q/r.txt"); err != nil {
+		t.Fatalf("DeleteFile: %v", err)
+	}
+	put("p/q") // p/q is an empty directory now
+
+	put("d/x.txt")
+	if _, err := client.UploadFile(ctx, strings.NewReader("no"), "d"); err == nil {
+		t.Fatal("UploadFile onto a directory that holds an object succeeded, want an error")
+	}
+
+	// Copy and move onto a key that is an empty leftover directory.
+	put("m/n/o.txt")
+	if err := client.DeleteFile(ctx, "m/n/o.txt"); err != nil {
+		t.Fatalf("DeleteFile: %v", err)
+	}
+	put("src.txt")
+	if err := client.CopyFile(ctx, "src.txt", "m/n", false); err != nil {
+		t.Fatalf("CopyFile onto an empty directory: %v", err)
+	}
+	put("o/p/s.txt")
+	if err := client.DeleteFile(ctx, "o/p/s.txt"); err != nil {
+		t.Fatalf("DeleteFile: %v", err)
+	}
+	if err := client.MoveFile(ctx, "src.txt", "o/p", false); err != nil {
+		t.Fatalf("MoveFile onto an empty directory: %v", err)
 	}
 }
 

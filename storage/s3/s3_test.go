@@ -372,6 +372,9 @@ func TestS3ClientGenerateUploadAuthTTL(t *testing.T) {
 		{name: "shorter request is honoured", configTTL: 10 * time.Minute, reqTTL: time.Minute, want: time.Minute},
 		{name: "zero request uses config", configTTL: 10 * time.Minute, want: 10 * time.Minute},
 		{name: "unset config uses default", reqTTL: 48 * time.Hour, want: defaultUploadTTL},
+		// S3 refuses a presigned URL valid for under a second or over seven days.
+		{name: "sub-second request rounds up to a second", configTTL: 10 * time.Minute, reqTTL: time.Millisecond, want: time.Second},
+		{name: "configured ceiling above the S3 limit is clamped", configTTL: 30 * 24 * time.Hour, want: 7 * 24 * time.Hour},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

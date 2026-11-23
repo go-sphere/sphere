@@ -34,7 +34,8 @@ const (
 	defaultFileMode os.FileMode = 0o644
 	// tmpFilePrefix marks the in-progress temporary files written by
 	// writeFileAtomic. ListFiles hides them so a crash mid-write cannot leave
-	// behind something that looks like a stored key.
+	// behind something that looks like a stored key, and keys whose base name
+	// starts with it are rejected with storageerr.ErrFileNameInvalid.
 	tmpFilePrefix = ".sphere-tmp-"
 )
 
@@ -46,11 +47,16 @@ const (
 func writeFileAtomic(destPath string, src io.Reader) error {
 	mode := defaultFileMode
 	if stat, err := os.Stat(destPath); err == nil {
-		if !stat.Mode().IsRegular() {
+		if !stat.Mode().IsRegular() && !removeEmptyDir(destPath) {
 			return errors.New("destination exists and is not a regular file")
 		}
+		if !stat.Mode().IsRegular() {
+			stat = nil
+		}
 		// Preserve the permissions of the file being replaced.
-		mode = stat.Mode().Perm()
+		if stat != nil {
+			mode = stat.Mode().Perm()
+		}
 	} else if !os.IsNotExist(err) {
 		return err
 	}
@@ -89,6 +95,19 @@ func writeFileAtomic(destPath string, src io.Reader) error {
 	return syncDir(filepath.Dir(destPath))
 }
 
+// removeEmptyDir removes the directory at path if it is an empty directory
+// (not a symlink to one) and reports whether it did. Deleting the objects under
+// a key leaves their directories behind, so "a/b/c" can outlive a deleted
+// "a/b/c/d"; the directory holds no object, so a key may take its place, as it
+// can on object stores. A directory with content is left alone.
+func removeEmptyDir(path string) bool {
+	info, err := os.Lstat(path)
+	if err != nil || !info.IsDir() {
+		return false
+	}
+	return os.Remove(path) == nil
+}
+
 // syncDir flushes a directory's own entries to disk.
 //
 // Every caller has already renamed the new content into place, so an error
@@ -112,9 +131,11 @@ func syncDir(dir string) error {
 
 // isMissing reports whether err means the path addresses nothing. Besides a
 // missing entry that includes a parent component that is a regular file, which
-// the OS reports as ENOTDIR (Windows reports it as a missing path).
+// the OS reports as ENOTDIR (Windows reports it as a missing path), and a path
+// component longer than the filesystem allows (ENAMETOOLONG), which no object
+// can have.
 func isMissing(err error) bool {
-	return errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR)
+	return errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) || errors.Is(err, syscall.ENAMETOOLONG)
 }
 
 // Client is a filesystem storage.Storage under Config.RootDir. It also
@@ -161,6 +182,11 @@ func (c *Client) resolveKeyPath(key string) (string, string, error) {
 	if runtime.GOOS == "windows" && (filepath.VolumeName(normalizedKey) != "" || strings.ContainsRune(normalizedKey, ':')) {
 		return "", "", storageerr.ErrFileNameInvalid
 	}
+	// The prefix names the temporary files of in-progress writes, which
+	// ListFiles hides: an object named that way would exist but never be listed.
+	if strings.HasPrefix(path.Base(normalizedKey), tmpFilePrefix) {
+		return "", "", storageerr.ErrFileNameInvalid
+	}
 	rootDir, err := c.resolvedRootDir()
 	if err != nil {
 		return "", "", err
@@ -176,13 +202,6 @@ func (c *Client) resolveKeyPath(key string) (string, string, error) {
 		return "", "", storageerr.ErrFileNameInvalid
 	}
 	return filePath, normalizedKey, nil
-}
-
-// fixFilePath resolves and validates file paths to prevent directory traversal attacks.
-// It ensures that all file operations stay within the configured root directory.
-func (c *Client) fixFilePath(key string) (string, error) {
-	filePath, _, err := c.resolveKeyPath(key)
-	return filePath, err
 }
 
 // UploadFile uploads data from a reader to the local filesystem with the specified key.
@@ -354,7 +373,7 @@ func (c *Client) ListFiles(ctx context.Context, prefix, cursor string, limit int
 				rel, relErr := filepath.Rel(rootDir, path)
 				if relErr == nil {
 					dirKey := filepath.ToSlash(rel)
-					if !strings.HasPrefix(prefix, dirKey+"/") && !strings.HasPrefix(dirKey, prefix) && dirKey != prefix {
+					if !strings.HasPrefix(prefix, dirKey+"/") && !strings.HasPrefix(dirKey, prefix) {
 						return filepath.SkipDir
 					}
 				}
@@ -505,6 +524,10 @@ func (c *Client) checkOverwrite(path string, overwrite bool) error {
 		return err
 	}
 	if !stat.Mode().IsRegular() {
+		// An empty directory left behind by deleted objects holds none: clear it.
+		if removeEmptyDir(path) {
+			return nil
+		}
 		return errors.New("destination exists and is not a regular file")
 	}
 	if !overwrite {

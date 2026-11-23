@@ -206,7 +206,7 @@ func (n *Client) UploadFile(ctx context.Context, file io.Reader, key string) (st
 	}
 	upToken := n.serverUploadToken(key)
 	ret := qiniuStorage.PutRet{}
-	if seeker, ok := file.(io.ReadSeeker); ok && canSeek(seeker) {
+	if seeker, ok := file.(io.ReadSeeker); ok && seekableFromStart(seeker) {
 		err = qiniuStorage.NewFormUploader(n.sdkConfig()).Put(ctx, &ret, upToken, key, seeker, -1, nil)
 	} else {
 		err = n.uploadStream(ctx, &ret, upToken, key, file)
@@ -227,12 +227,12 @@ const resumablePartSize = 4 << 20
 // form-uploaded; a longer one goes through the resumable (multipart) uploader,
 // which reads it part by part.
 func (n *Client) uploadStream(ctx context.Context, ret *qiniuStorage.PutRet, upToken, key string, file io.Reader) error {
-	head := make([]byte, resumablePartSize+1)
-	nRead, err := io.ReadFull(file, head)
-	if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
+	// Read the head into a buffer that grows with the body rather than one
+	// sized for the largest case: most uploads are far smaller than a part.
+	head, err := io.ReadAll(io.LimitReader(file, resumablePartSize+1))
+	if err != nil {
 		return err
 	}
-	head = head[:nRead]
 	if len(head) <= resumablePartSize {
 		return qiniuStorage.NewFormUploader(n.sdkConfig()).Put(ctx, ret, upToken, key, bytes.NewReader(head), int64(len(head)), nil)
 	}
@@ -241,11 +241,16 @@ func (n *Client) uploadStream(ctx context.Context, ret *qiniuStorage.PutRet, upT
 		&qiniuStorage.RputV2Extra{PartSize: resumablePartSize})
 }
 
-// canSeek reports whether seeker really seeks; a pipe wrapped in *os.File
-// satisfies io.Seeker but fails to.
-func canSeek(seeker io.Seeker) bool {
-	_, err := seeker.Seek(0, io.SeekCurrent)
-	return err == nil
+// seekableFromStart reports whether seeker really seeks and is positioned at
+// its start; a pipe wrapped in *os.File satisfies io.Seeker but fails to. The
+// SDK's form uploader rewinds the body to offset 0 before sending it, so a
+// reader that has been partly consumed would upload the bytes already read as
+// well, under a checksum computed for the remainder. It is uploaded as a
+// stream instead, which reads from the current position like every other
+// driver.
+func seekableFromStart(seeker io.Seeker) bool {
+	offset, err := seeker.Seek(0, io.SeekCurrent)
+	return err == nil && offset == 0
 }
 
 // UploadLocalFile uploads an existing local file to Qiniu Cloud Object Storage with the specified key.
@@ -402,9 +407,7 @@ func (n *Client) DownloadFile(ctx context.Context, key string) (storage.Download
 		// An empty content type is the other field only the stat can supply.
 		info, err := manager.Stat(n.config.Bucket, key)
 		if err != nil {
-			if object.Body != nil {
-				_ = object.Body.Close()
-			}
+			_ = object.Body.Close()
 			if isDownloadNotFoundError(err) {
 				return storage.DownloadResult{}, storageerr.ErrNotFound
 			}

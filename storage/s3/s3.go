@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"mime"
 	"net/http"
 	"path"
@@ -59,6 +60,8 @@ const (
 	// defaultUploadTTL is the presigned upload URL validity used when neither
 	// the request nor the config specifies one.
 	defaultUploadTTL = time.Hour
+	// maxPresignTTL is the longest validity S3 allows for a presigned URL.
+	maxPresignTTL = 7 * 24 * time.Hour
 	// defaultPartSize caps UploadFile's per-upload buffer at 16 MiB, allowing
 	// objects up to ~156 GiB.
 	defaultPartSize = 16 << 20
@@ -106,6 +109,11 @@ func NewClient(conf Config) (*Client, error) {
 	if conf.PartSize > maxPartSize {
 		return nil, fmt.Errorf("s3: part size %d exceeds the 5 GiB maximum", conf.PartSize)
 	}
+	// The part buffer is sized with an int; a larger value would overflow it on
+	// a 32-bit platform.
+	if conf.PartSize > math.MaxInt {
+		return nil, fmt.Errorf("s3: part size %d does not fit this platform's int", conf.PartSize)
+	}
 	client, err := minio.New(conf.Endpoint, &minio.Options{
 		Creds:  credentials.NewStaticV4(conf.AccessKeyID, conf.SecretAccessKey, conf.Token),
 		Secure: conf.UseSSL,
@@ -144,6 +152,9 @@ func NewClient(conf Config) (*Client, error) {
 // XHTML, SVG, XML, XSL, script, Flash), so a direct upload cannot publish
 // active content under the public base.
 func (s *Client) GenerateUploadAuth(ctx context.Context, req storage.UploadAuthRequest) (storage.UploadAuthResult, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	fileName, err := storage.BuildUploadFileName(req.FileName, s.config.UploadNaming)
 	if err != nil {
 		return storage.UploadAuthResult{}, err
@@ -158,11 +169,15 @@ func (s *Client) GenerateUploadAuth(ctx context.Context, req storage.UploadAuthR
 	}
 
 	contentType := uploadContentType(key)
+	// S3 accepts a presigned URL that lives from one second to seven days; a
+	// shorter request TTL (UploadAuthRequest.TTL is meant to be filled from
+	// client input) or a longer configured one is clamped instead of failing.
+	ttl := min(max(storage.ResolveUploadTTL(req.TTL, s.config.UploadTTL, defaultUploadTTL), time.Second), maxPresignTTL)
 	preSignedURL, err := s.client.PresignHeader(ctx,
 		http.MethodPut,
 		s.config.Bucket,
 		key,
-		storage.ResolveUploadTTL(req.TTL, s.config.UploadTTL, defaultUploadTTL),
+		ttl,
 		nil,
 		http.Header{"Content-Type": {contentType}})
 	if err != nil {
@@ -397,6 +412,9 @@ func (s *Client) ListFiles(ctx context.Context, prefix, cursor string, limit int
 // IsFileExists checks whether a file exists in the S3-compatible storage bucket.
 // A missing key reports (false, nil).
 func (s *Client) IsFileExists(ctx context.Context, key string) (bool, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	key, err := storage.NormalizeKey(key)
 	if err != nil {
 		return false, err
@@ -415,6 +433,9 @@ func (s *Client) IsFileExists(ctx context.Context, key string) (bool, error) {
 // Returns the body reader (the caller must close it), the stored content type,
 // and the content size. A missing key fails with storageerr.ErrNotFound.
 func (s *Client) DownloadFile(ctx context.Context, key string) (storage.DownloadResult, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	key, err := storage.NormalizeKey(key)
 	if err != nil {
 		return storage.DownloadResult{}, err
@@ -439,6 +460,9 @@ func (s *Client) DownloadFile(ctx context.Context, key string) (storage.Download
 // DeleteFile removes a file from the S3-compatible storage bucket.
 // S3 treats deleting a missing key as success.
 func (s *Client) DeleteFile(ctx context.Context, key string) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	key, err := storage.NormalizeKey(key)
 	if err != nil {
 		return err
@@ -455,6 +479,9 @@ func (s *Client) DeleteFile(ctx context.Context, key string) error {
 // is not atomic: if the delete fails, the object exists at both keys. A move
 // onto itself is a no-op when the source exists. Errors follow CopyFile.
 func (s *Client) MoveFile(ctx context.Context, sourceKey string, destinationKey string, overwrite bool) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	sourceKey, err := storage.NormalizeKey(sourceKey)
 	if err != nil {
 		return err
@@ -503,6 +530,9 @@ func (s *Client) MoveFile(ctx context.Context, sourceKey string, destinationKey 
 // and is NOT a concurrency-safe guarantee: a racing writer between the stat and
 // the copy can still be clobbered. MoveFile inherits the same caveat.
 func (s *Client) CopyFile(ctx context.Context, sourceKey string, destinationKey string, overwrite bool) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	sourceKey, err := storage.NormalizeKey(sourceKey)
 	if err != nil {
 		return err
