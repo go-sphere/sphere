@@ -56,8 +56,9 @@ type Scheduler struct {
 	stopPending bool
 }
 
-// NewScheduler builds a Cron scheduler. Jobs run with SkipIfStillRunning and
-// Recover. conf.Seconds enables a seconds field in cron specs. It returns an
+// NewScheduler builds a Cron scheduler. Jobs run with SkipIfStillRunning: a
+// tick that fires while the job's previous run is still going is skipped.
+// conf.Seconds enables a seconds field in cron specs. It returns an
 // error only when conf.Timezone cannot be loaded. Nil options are ignored.
 func NewScheduler(conf Config, opts ...Option) (*Scheduler, error) {
 	applied := options{logger: cronLogger{}}
@@ -68,10 +69,9 @@ func NewScheduler(conf Config, opts ...Option) (*Scheduler, error) {
 	}
 
 	cronOpts := []rcron.Option{
-		rcron.WithChain(
-			rcron.SkipIfStillRunning(applied.logger),
-			rcron.Recover(applied.logger),
-		),
+		// Handler panics are recovered in the job itself (see Register), so the
+		// chain needs no Recover wrapper.
+		rcron.WithChain(rcron.SkipIfStillRunning(applied.logger)),
 	}
 	if conf.Seconds {
 		cronOpts = append(cronOpts, rcron.WithSeconds())

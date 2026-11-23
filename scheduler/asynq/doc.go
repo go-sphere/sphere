@@ -9,6 +9,13 @@
 // bound handler return an error so asynq retries or archives them. Mux
 // entries are never unmounted.
 //
+// A handler's context is cancelled 30 minutes after its run starts (asynq's
+// default timeout) unless the task was enqueued with scheduler.WithTimeout or
+// scheduler.WithDeadline or, for a periodic job, the Scheduler was built with
+// WithJobTimeout. A periodic tick is enqueued whether or
+// not the job's previous run has finished, so with Concurrency above 1, or
+// several servers on one Redis, runs of the same job overlap.
+//
 // # Usage
 //
 //	import (

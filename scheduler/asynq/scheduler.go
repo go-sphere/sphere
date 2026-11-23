@@ -61,8 +61,10 @@ type Scheduler struct {
 	// mounted records the kinds already attached to the ServeMux. asynq's mux
 	// panics on a duplicate pattern and cannot detach a handler, so each kind is
 	// mounted at most once for the lifetime of the scheduler.
-	mounted    map[string]struct{}
-	cronIDs    map[string]string
+	mounted map[string]struct{}
+	cronIDs map[string]string
+	// jobTimeout is the run limit of periodic jobs; zero leaves asynq's default.
+	jobTimeout time.Duration
 	state      atomic.Int32
 	stopped    atomic.Bool
 	handlerCtx atomic.Pointer[context.Context]
@@ -99,11 +101,12 @@ func NewScheduler(conf Config, opts ...Option) (*Scheduler, error) {
 	}
 
 	sched := &Scheduler{
-		mux:       sasynq.NewServeMux(),
-		handlers:  make(map[string]scheduler.PayloadHandlerFunc),
-		cronFuncs: make(map[string]scheduler.HandlerFunc),
-		mounted:   make(map[string]struct{}),
-		cronIDs:   make(map[string]string),
+		mux:        sasynq.NewServeMux(),
+		handlers:   make(map[string]scheduler.PayloadHandlerFunc),
+		cronFuncs:  make(map[string]scheduler.HandlerFunc),
+		mounted:    make(map[string]struct{}),
+		cronIDs:    make(map[string]string),
+		jobTimeout: applied.jobTimeout,
 	}
 
 	client, server, cron, err := newAsynqRuntime(conf, applied, &sched.handlerCtx)
@@ -118,7 +121,7 @@ func NewScheduler(conf Config, opts ...Option) (*Scheduler, error) {
 
 func newAsynqRuntime(cfg Config, applied options, baseCtxStore *atomic.Pointer[context.Context]) (*sasynq.Client, *sasynq.Server, *sasynq.Scheduler, error) {
 	if applied.client == nil {
-		return nil, nil, nil, errors.New("redis client is required")
+		return nil, nil, nil, errors.New("scheduler/asynq: redis client is required")
 	}
 
 	serverCfg := sasynq.Config{
@@ -230,7 +233,10 @@ func (s *Scheduler) Identifier() string {
 
 // Register schedules a periodic job named name with cron spec. The job is
 // stored under mux kind scheduler.cron:<name> and enqueued on the "default"
-// queue with no retries. Duplicate names and collisions with Handle kinds
+// queue with no retries. Each tick enqueues a task whether or not the previous
+// run has finished, so runs of one job can overlap, and each run's context is
+// cancelled after asynq's default 30 minutes unless WithJobTimeout sets another
+// limit. Duplicate names and collisions with Handle kinds
 // return scheduler.ErrDuplicateName; Register after Start returns
 // scheduler.ErrAfterStart and after Close scheduler.ErrClosed. A nil handler
 // or an invalid spec is rejected with an error.
@@ -263,7 +269,11 @@ func (s *Scheduler) Register(name, spec string, handler scheduler.HandlerFunc) e
 		return scheduler.ErrDuplicateName
 	}
 
-	entryID, err := s.cron.Register(spec, sasynq.NewTask(kind, nil), sasynq.MaxRetry(0))
+	jobOpts := []sasynq.Option{sasynq.MaxRetry(0)}
+	if s.jobTimeout > 0 {
+		jobOpts = append(jobOpts, sasynq.Timeout(s.jobTimeout))
+	}
+	entryID, err := s.cron.Register(spec, sasynq.NewTask(kind, nil), jobOpts...)
 	if err != nil {
 		return err
 	}
@@ -393,7 +403,8 @@ func (s *Scheduler) dispatch(ctx context.Context, task *sasynq.Task) error {
 // scheduler.ErrDuplicateName via errors.Is, and still matches asynq's own
 // error (asynq.ErrDuplicateTask or asynq.ErrTaskIDConflict respectively).
 // WithDelay is rounded up to whole seconds because asynq stores Unix-second
-// timestamps.
+// timestamps. A task enqueued without WithTimeout or WithDeadline gets asynq's
+// default timeout: its handler's context is cancelled after 30 minutes.
 func (s *Scheduler) Enqueue(ctx context.Context, kind string, payload []byte, opts ...scheduler.EnqueueOption) (string, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -423,7 +434,10 @@ func (s *Scheduler) Enqueue(ctx context.Context, kind string, payload []byte, op
 	if !applied.Deadline.IsZero() {
 		asynqOpts = append(asynqOpts, sasynq.Deadline(applied.Deadline))
 	}
-	if applied.MaxRetry > 0 || (applied.HasMaxRetry() && applied.MaxRetry == 0) {
+	if applied.Timeout > 0 {
+		asynqOpts = append(asynqOpts, sasynq.Timeout(applied.Timeout))
+	}
+	if applied.HasMaxRetry() {
 		asynqOpts = append(asynqOpts, sasynq.MaxRetry(applied.MaxRetry))
 	}
 	if applied.Queue != "" {

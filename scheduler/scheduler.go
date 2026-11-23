@@ -17,6 +17,11 @@ type PayloadHandlerFunc func(ctx context.Context, payload []byte) error
 // reject duplicate names with ErrDuplicateName, reject Register after Start
 // or Close with ErrAfterStart / ErrClosed, and treat unknown Unregister as a
 // no-op.
+//
+// Whether a tick that fires while the job's previous run is still going
+// starts a second run is driver-specific: scheduler/cron skips that tick,
+// scheduler/asynq enqueues it and the runs overlap. A handler that must not
+// overlap itself has to guard against it.
 type Cron interface {
 	Register(name, spec string, handler HandlerFunc) error
 	Unregister(name string) error
@@ -25,7 +30,8 @@ type Cron interface {
 // Producer enqueues asynchronous tasks.
 type Producer interface {
 	// Enqueue returns the task id of the enqueued task; taskID is empty when
-	// err != nil.
+	// err != nil. A task rejected as a duplicate (WithUniqueFor, WithTaskID)
+	// fails with an error matching ErrDuplicateName.
 	Enqueue(ctx context.Context, kind string, payload []byte, opts ...EnqueueOption) (taskID string, err error)
 }
 
@@ -47,7 +53,9 @@ type Scheduler interface {
 }
 
 var (
-	// ErrDuplicateName is returned by Cron.Register when name is already registered.
+	// ErrDuplicateName is returned by Cron.Register when name is already
+	// registered, by Consumer.Handle when kind already has a handler, and by
+	// Producer.Enqueue when the task is rejected as a duplicate.
 	ErrDuplicateName = errors.New("scheduler: duplicate task name")
 	// ErrAfterStart is returned by Register/Handle after Start has been called.
 	ErrAfterStart = errors.New("scheduler: cannot register after start")

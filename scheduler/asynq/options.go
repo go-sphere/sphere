@@ -2,6 +2,7 @@ package asynq
 
 import (
 	"context"
+	"time"
 
 	sasynq "github.com/hibiken/asynq"
 	"github.com/redis/go-redis/v9"
@@ -16,6 +17,7 @@ type options struct {
 	logLevel     sasynq.LogLevel
 	client       *redis.Client
 	serverConfig []func(*sasynq.Config)
+	jobTimeout   time.Duration
 }
 
 // WithClient sets the Redis client used by asynq. When provided, the scheduler
@@ -33,6 +35,17 @@ func WithErrorHandler(h func(ctx context.Context, task *sasynq.Task, err error))
 		if h != nil {
 			o.errorHandler = sasynq.ErrorHandlerFunc(h)
 		}
+	}
+}
+
+// WithJobTimeout bounds how long one run of a periodic job registered with
+// Register may take: its context is cancelled after d. Without it asynq's
+// default of 30 minutes applies, which silently cuts off a longer job. A
+// non-positive d keeps the default. Tasks enqueued with Enqueue take their
+// limit from scheduler.WithTimeout instead.
+func WithJobTimeout(d time.Duration) Option {
+	return func(o *options) {
+		o.jobTimeout = d
 	}
 }
 

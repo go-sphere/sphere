@@ -2,8 +2,9 @@
 // scheduler.Scheduler: there is no Enqueue or Handle.
 //
 // [NewScheduler] builds a [Scheduler] from a [Config] (optional seconds field
-// and timezone). Jobs run through robfig's SkipIfStillRunning and Recover
-// chain; handler errors are logged with the job name. The Scheduler
+// and timezone). Jobs run through robfig's SkipIfStillRunning wrapper, so a
+// tick that fires while the job's previous run is still going is skipped;
+// handler errors and panics are logged, errors with the job name. The Scheduler
 // implements task.Task: register every job, then run it in task.Group or
 // boot.Run, which calls Stop on shutdown.
 //

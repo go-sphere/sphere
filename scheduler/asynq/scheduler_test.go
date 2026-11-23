@@ -224,6 +224,73 @@ func TestNewSchedulerRequiresRedisClient(t *testing.T) {
 	}
 }
 
+// TestEnqueueWithTimeoutSetsTheTaskTimeout pins that scheduler.WithTimeout
+// reaches asynq. Without it every task gets asynq's 30 minute default, which
+// cut off longer jobs with no way to change it.
+func TestEnqueueWithTimeoutSetsTheTaskTimeout(t *testing.T) {
+	client := redistest.NewTestRedisClient(t)
+	s, err := NewScheduler(Config{ShutdownTimeout: time.Second}, WithClient(client))
+	if err != nil {
+		t.Fatalf("create scheduler: %v", err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	inspector := sasynq.NewInspectorFromRedisClient(client)
+	t.Cleanup(func() { _ = inspector.Close() })
+
+	for name, tc := range map[string]struct {
+		opts []scheduler.EnqueueOption
+		want time.Duration
+	}{
+		"explicit": {[]scheduler.EnqueueOption{scheduler.WithTimeout(2 * time.Hour)}, 2 * time.Hour},
+		"default":  {nil, 30 * time.Minute},
+	} {
+		id, err := s.Enqueue(context.Background(), "t-"+name, nil, tc.opts...)
+		if err != nil {
+			t.Fatalf("%s: enqueue: %v", name, err)
+		}
+		info, err := inspector.GetTaskInfo("default", id)
+		if err != nil {
+			t.Fatalf("%s: GetTaskInfo: %v", name, err)
+		}
+		if info.Timeout != tc.want {
+			t.Errorf("%s: task timeout = %v, want %v", name, info.Timeout, tc.want)
+		}
+	}
+}
+
+// TestWithJobTimeoutAppliesToPeriodicJobs pins that a periodic job is enqueued
+// with the limit WithJobTimeout sets.
+func TestWithJobTimeoutAppliesToPeriodicJobs(t *testing.T) {
+	client := redistest.NewTestRedisClient(t)
+	s, err := NewScheduler(Config{ShutdownTimeout: time.Second}, WithClient(client), WithJobTimeout(3*time.Hour))
+	if err != nil {
+		t.Fatalf("create scheduler: %v", err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	remaining := make(chan time.Duration, 1)
+	if err := s.Register("slow-report", "@every 1s", func(ctx context.Context) error {
+		if deadline, ok := ctx.Deadline(); ok {
+			select {
+			case remaining <- time.Until(deadline):
+			default:
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("register: %v", err)
+	}
+	startTestScheduler(t, s)
+
+	select {
+	case got := <-remaining:
+		if got <= 2*time.Hour+55*time.Minute || got > 3*time.Hour {
+			t.Fatalf("periodic job context allows %v, want about 3h", got)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the periodic job never ran with a deadline on its context")
+	}
+}
+
 func TestWithMaxRetryRetriesFailures(t *testing.T) {
 	client := redistest.NewTestRedisClient(t)
 	s, err := NewScheduler(Config{

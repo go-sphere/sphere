@@ -12,15 +12,22 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-sphere/sphere/core/task"
 	"github.com/go-sphere/sphere/internal/redistest"
 	"github.com/go-sphere/sphere/scheduler"
 	asynqscheduler "github.com/go-sphere/sphere/scheduler/asynq"
 	cronscheduler "github.com/go-sphere/sphere/scheduler/cron"
 )
 
+var (
+	_ scheduler.Cron      = (*cronscheduler.Scheduler)(nil)
+	_ scheduler.Scheduler = (*asynqscheduler.Scheduler)(nil)
+	_ task.Task           = (*cronscheduler.Scheduler)(nil)
+	_ task.Task           = (*asynqscheduler.Scheduler)(nil)
+)
+
 type cronRuntime interface {
-	Register(name, spec string, handler scheduler.HandlerFunc) error
-	Unregister(name string) error
+	scheduler.Cron
 	Start(ctx context.Context) error
 	Stop(ctx context.Context) error
 	Close() error
@@ -49,11 +56,7 @@ func cronFactories() []cronFactory {
 			name: "asynq",
 			new: func(tb testing.TB) cronRuntime {
 				tb.Helper()
-				t, ok := tb.(*testing.T)
-				if !ok {
-					tb.Fatalf("asynq scheduler factory requires *testing.T")
-				}
-				client := redistest.NewTestRedisClient(t)
+				client := redistest.NewTestRedisClient(tb)
 				s, err := asynqscheduler.NewScheduler(asynqscheduler.Config{
 					ShutdownTimeout: time.Second,
 				}, asynqscheduler.WithClient(client))
@@ -67,7 +70,7 @@ func cronFactories() []cronFactory {
 	}
 }
 
-func startCronRuntime(tb testing.TB, s cronRuntime) context.CancelFunc {
+func startCronRuntime(tb testing.TB, s cronRuntime) {
 	tb.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
@@ -88,5 +91,4 @@ func startCronRuntime(tb testing.TB, s cronRuntime) context.CancelFunc {
 			tb.Fatalf("scheduler did not stop")
 		}
 	})
-	return cancel
 }

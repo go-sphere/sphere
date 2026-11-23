@@ -5,10 +5,11 @@ import "time"
 // EnqueueOptions is the materialized set consumed by Producer.Enqueue.
 // Drivers apply only the fields they support; the asynq driver forwards
 // MaxRetry whenever HasMaxRetry reports true (including WithMaxRetry(0), which
-// disables retries) or MaxRetry > 0.
+// disables retries).
 type EnqueueOptions struct {
 	Delay       time.Duration
 	Deadline    time.Time
+	Timeout     time.Duration
 	MaxRetry    int
 	maxRetrySet bool
 	Queue       string
@@ -33,10 +34,22 @@ func WithDelay(d time.Duration) EnqueueOption {
 	}
 }
 
-// WithDeadline sets an absolute deadline after which the task is not run.
+// WithDeadline sets an absolute deadline after which the task is not run. A
+// handler that is already running when it passes has its context cancelled.
+// Without it, or WithTimeout, the asynq driver gives every task 30 minutes.
 func WithDeadline(t time.Time) EnqueueOption {
 	return func(o *EnqueueOptions) {
 		o.Deadline = t
+	}
+}
+
+// WithTimeout bounds how long a single run of the task may take: the handler's
+// context is cancelled after d. It is the way to give a task a limit that is
+// not absolute, as WithDeadline is. A non-positive d leaves the driver's default
+// in place (asynq: 30 minutes).
+func WithTimeout(d time.Duration) EnqueueOption {
+	return func(o *EnqueueOptions) {
+		o.Timeout = d
 	}
 }
 
@@ -59,7 +72,9 @@ func WithQueue(name string) EnqueueOption {
 	}
 }
 
-// WithUniqueFor deduplicates tasks of the same kind for duration d.
+// WithUniqueFor rejects a task for duration d when an identical one is already
+// enqueued. The asynq driver compares queue, kind and payload, so tasks of one
+// kind with different payloads are not duplicates of each other.
 func WithUniqueFor(d time.Duration) EnqueueOption {
 	return func(o *EnqueueOptions) {
 		o.UniqueFor = d
