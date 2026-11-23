@@ -1,19 +1,13 @@
 package numconv
 
 import (
-	"crypto/rand"
 	"encoding/binary"
 	"errors"
 	"fmt"
 
 	"github.com/go-sphere/sphere/utils/encoding/baseconv"
+	"github.com/go-sphere/sphere/utils/internal/randtext"
 )
-
-func int64ToBytes(n int64) []byte {
-	bytes := make([]byte, 8)
-	binary.BigEndian.PutUint64(bytes, uint64(n))
-	return bytes
-}
 
 // ErrNonCanonical reports an encoded string that is not the one Int64ToBase32 or
 // Int64ToBase62 would produce for the value it decodes to.
@@ -100,47 +94,16 @@ func Base62ToInt64(s string) (int64, error) {
 
 // RandomBase32 generates a random base32 string of the specified length.
 // Each character is drawn uniformly from crypto/rand using rejection sampling.
-// Returns an empty string if length is non-positive, and panics if the system
-// entropy source fails.
+// Returns an empty string if length is non-positive. A failing system entropy
+// source aborts the process inside crypto/rand.
 func RandomBase32(length int) string {
-	return randomBase(baseconv.AlphabetBase32, length)
+	return randtext.String(baseconv.AlphabetBase32, length)
 }
 
 // RandomBase62 generates a random base62 string of the specified length.
 // Each character is drawn uniformly from crypto/rand using rejection sampling.
-// Returns an empty string if length is non-positive, and panics if the system
-// entropy source fails.
+// Returns an empty string if length is non-positive. A failing system entropy
+// source aborts the process inside crypto/rand.
 func RandomBase62(length int) string {
-	return randomBase(baseconv.AlphabetBase62, length)
-}
-
-func randomBase(alphabet string, length int) string {
-	if length <= 0 || len(alphabet) == 0 {
-		return ""
-	}
-	base := len(alphabet)
-	maxByte := 256 - (256 % base)
-	result := make([]byte, length)
-	var stackBuf [64]byte
-	buf := stackBuf[:]
-	if length > len(stackBuf) {
-		buf = make([]byte, min(length+length/8+8, 1024))
-	}
-	for i := 0; i < length; {
-		need := min(len(buf), (length-i)+(length-i)/8+4)
-		if _, err := rand.Read(buf[:need]); err != nil {
-			panic("numconv: crypto/rand failed: " + err.Error())
-		}
-		for _, b := range buf[:need] {
-			if int(b) >= maxByte {
-				continue
-			}
-			result[i] = alphabet[int(b)%base]
-			i++
-			if i == length {
-				break
-			}
-		}
-	}
-	return string(result)
+	return randtext.String(baseconv.AlphabetBase62, length)
 }

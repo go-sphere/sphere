@@ -23,8 +23,8 @@
 //   - CensorString keeps the first and last rune and fills the middle with
 //     '*' up to outLength runes; outLength < 2 or an empty src yields only
 //     stars.
-//   - RandString panics if the system entropy source fails; a non-positive
-//     length yields "".
+//   - RandString yields "" for a non-positive length. A failing system
+//     entropy source aborts the process inside crypto/rand.
 //
 // All functions are stateless and safe for concurrent use.
 package secure

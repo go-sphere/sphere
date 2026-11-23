@@ -293,6 +293,101 @@ func TestSearcherHTTPIndexDeleteSearch(t *testing.T) {
 	})
 }
 
+// upperTitle decodes itself, which only encoding/json honours.
+type upperTitle struct {
+	Title string
+}
+
+func (u *upperTitle) UnmarshalJSON(data []byte) error {
+	var raw struct {
+		Title string `json:"title"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	u.Title = strings.ToUpper(raw.Title)
+	return nil
+}
+
+// TestSearchDecodesHitsWithEncodingJSON pins that Search accepts every
+// document type Index does. Hits used to go through meilisearch-go's
+// reflection decoder, which rejects a pointer T on the first hit and skips T's
+// own UnmarshalJSON, leaving zero values without an error.
+func TestSearchDecodesHitsWithEncodingJSON(t *testing.T) {
+	var (
+		mu      sync.Mutex
+		lastReq map[string]any
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		lastReq = nil
+		_ = json.NewDecoder(r.Body).Decode(&lastReq)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"hits":[{"id":1,"title":"alpha"}],"estimatedTotalHits":1,"offset":0,"limit":20,"processingTimeMs":1}`))
+	}))
+	defer srv.Close()
+
+	mgr, err := NewServiceManager(Config{Host: srv.URL, APIKey: "k"})
+	if err != nil {
+		t.Fatalf("NewServiceManager() error = %v", err)
+	}
+	t.Cleanup(func() { _ = mgr.Close() })
+	ctx := context.Background()
+
+	t.Run("pointer document type", func(t *testing.T) {
+		s, err := NewSearcher[*testDoc](mgr, "docs", nil)
+		if err != nil {
+			t.Fatalf("NewSearcher() error = %v", err)
+		}
+		res, err := s.Search(ctx, search.Params{Query: "a"})
+		if err != nil {
+			t.Fatalf("Search() error = %v", err)
+		}
+		if len(res.Hits) != 1 || res.Hits[0] == nil || res.Hits[0].Title != "alpha" {
+			t.Fatalf("Hits = %+v, want one decoded *testDoc", res.Hits)
+		}
+	})
+
+	t.Run("custom UnmarshalJSON", func(t *testing.T) {
+		s, err := NewSearcher[upperTitle](mgr, "docs", nil)
+		if err != nil {
+			t.Fatalf("NewSearcher() error = %v", err)
+		}
+		res, err := s.Search(ctx, search.Params{Query: "a"})
+		if err != nil {
+			t.Fatalf("Search() error = %v", err)
+		}
+		if len(res.Hits) != 1 || res.Hits[0].Title != "ALPHA" {
+			t.Fatalf("Hits = %+v, want the UnmarshalJSON result", res.Hits)
+		}
+	})
+
+	t.Run("empty filter is omitted", func(t *testing.T) {
+		s, err := NewSearcher[testDoc](mgr, "docs", nil)
+		if err != nil {
+			t.Fatalf("NewSearcher() error = %v", err)
+		}
+		if _, err := s.Search(ctx, search.Params{Query: "a"}); err != nil {
+			t.Fatalf("Search() error = %v", err)
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if _, ok := lastReq["filter"]; ok {
+			t.Fatalf("request = %+v, want no filter field", lastReq)
+		}
+	})
+}
+
+func TestNewSearcherRejectsNilServiceManager(t *testing.T) {
+	if _, err := NewSearcher[testDoc](nil, "docs", nil); err == nil {
+		t.Fatal("NewSearcher(nil) returned nil error")
+	}
+	if _, err := NewSearcher[testDoc](&ServiceManager{}, "docs", nil); err == nil {
+		t.Fatal("NewSearcher(zero ServiceManager) returned nil error")
+	}
+}
+
 func TestSearcherConcurrentIndex(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")

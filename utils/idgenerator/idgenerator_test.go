@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -293,6 +294,34 @@ func TestInvalidWorkerID(t *testing.T) {
 		mustPanic(t, "second NextId", func() { NextId() })
 		if err := Init(1); !errors.Is(err, ErrAlreadyInitialized) {
 			t.Fatalf("Init after failed lazy init = %v, want ErrAlreadyInitialized", err)
+		}
+	})
+}
+
+// TestGeneratorPanicIsRecorded pins what happens when the generator itself
+// refuses to start: it panics on a clock that reads earlier than the epoch.
+// That panic used to escape the one-time initialization with neither a
+// generator nor an error recorded, so every later NextId panicked with nil.
+func TestGeneratorPanicIsRecorded(t *testing.T) {
+	resetGlobal(t)
+	// A synctest bubble's clock starts in 2000, before the epoch.
+	synctest.Test(t, func(t *testing.T) {
+		err := Init(1)
+		if err == nil || errors.Is(err, ErrAlreadyInitialized) {
+			t.Fatalf("Init with a clock before the epoch = %v, want the generator's error", err)
+		}
+		for range 2 {
+			func() {
+				defer func() {
+					if r := recover(); r != error(err) {
+						t.Fatalf("NextId panicked with %v, want the recorded error %v", r, err)
+					}
+				}()
+				NextId()
+			}()
+		}
+		if err := InitFromEnv(); !errors.Is(err, ErrAlreadyInitialized) {
+			t.Fatalf("InitFromEnv after a failed Init = %v, want ErrAlreadyInitialized", err)
 		}
 	})
 }

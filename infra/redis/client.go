@@ -2,7 +2,6 @@ package redis
 
 import (
 	"errors"
-	"fmt"
 	"net/url"
 	"strings"
 
@@ -24,13 +23,13 @@ type Config struct {
 func NewClient(conf Config) (*redis.Client, error) {
 	options, err := redis.ParseURL(conf.URL)
 	if err != nil {
-		// A *url.Error embeds the raw URL, credentials included; go-redis's
+		// A *url.Error embeds the raw URL, credentials included, and its inner
+		// error can quote part of them too: a password holding "/", "?" or "#"
+		// ends the authority early and is reported as an invalid port. go-redis's
 		// setupTCPConn can also reflect u.Path (and embedded user:pass@host)
-		// for single-slash URLs like "redis:/user:pass@host/0". Redact both.
-		if uErr, ok := errors.AsType[*url.Error](err); ok {
-			return nil, fmt.Errorf("redis: invalid url: %w", uErr.Err)
-		}
-		if strings.Contains(err.Error(), "@") || containsParsedPassword(conf.URL, err.Error()) {
+		// for single-slash URLs like "redis:/user:pass@host/0". Redact all three.
+		if _, ok := errors.AsType[*url.Error](err); ok ||
+			strings.Contains(err.Error(), "@") || containsParsedPassword(conf.URL, err.Error()) {
 			return nil, errors.New("redis: invalid url")
 		}
 		return nil, err

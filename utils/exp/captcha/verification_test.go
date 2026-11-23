@@ -320,7 +320,7 @@ func TestSaveCodeLazySweepWithoutManager(t *testing.T) {
 		t.Fatalf("first SaveCode: %v", err)
 	}
 	s.mu.Lock()
-	s.store.Store["13800000013"] = []VerificationCode{{Code: "111111", ExpiresAt: time.Now().Add(-time.Second)}}
+	s.store.Store["13800000013"] = VerificationCode{Code: "111111", ExpiresAt: time.Now().Add(-time.Second)}
 	s.store.DailyTimestamps["13800000013"] = time.Now().Add(-25 * time.Hour)
 	s.lastSweep = time.Now().Add(-2 * time.Minute)
 	s.mu.Unlock()

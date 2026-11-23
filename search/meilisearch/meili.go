@@ -2,6 +2,8 @@ package meilisearch
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 
 	"github.com/go-sphere/sphere/search"
@@ -56,8 +58,12 @@ type Searcher[T any] struct {
 // The primaryKey parameter is optional and can be nil, in which case
 // Meilisearch infers the primary key on the first Index call. NewSearcher does
 // not contact the server or create the index; Meilisearch creates a missing
-// index when documents are first added. It currently never returns an error.
+// index when documents are first added. It returns an error when service is
+// nil or was not built by NewServiceManager.
 func NewSearcher[T any](service *ServiceManager, indexName string, primaryKey *string) (*Searcher[T], error) {
+	if service == nil || service.service == nil {
+		return nil, errors.New("meilisearch: nil service manager")
+	}
 	return &Searcher[T]{
 		service:    service,
 		indexName:  indexName,
@@ -136,28 +142,39 @@ func taskError(task *meilisearch.Task) error {
 
 // Search runs a query against the index. Result.Total is EstimatedTotalHits,
 // not TotalHits. Filter is a passthrough Meilisearch DSL string. A zero Limit
-// uses Meilisearch's default (20). Hits is nil when nothing matches. A hit
-// that cannot be decoded into T fails the whole call.
+// uses Meilisearch's default (20). Hits is nil when nothing matches. Hits are
+// decoded with encoding/json, so T may be any type json.Unmarshal accepts; a
+// hit that cannot be decoded into T fails the whole call.
 func (s *Searcher[T]) Search(ctx context.Context, params search.Params) (search.Result[T], error) {
-	resp, err := s.index().Search(ctx, params.Query, &meilisearch.SearchRequest{
+	req := &meilisearch.SearchRequest{
 		Offset: int64(params.Offset),
 		Limit:  int64(params.Limit),
-		Filter: params.Filter,
-	})
+	}
+	// Filter is an interface field: an empty string is still non-nil and would
+	// be sent as "filter": "".
+	if params.Filter != "" {
+		req.Filter = params.Filter
+	}
+	// The typed Search decodes hits with a reflection walker that takes only
+	// structs and maps and bypasses T's own UnmarshalJSON, so decode the raw
+	// response instead.
+	raw, err := s.index().SearchRaw(ctx, params.Query, req)
 	if err != nil {
 		return search.Result[T]{}, err
 	}
-	var hits []T
-	if len(resp.Hits) > 0 {
-		hits = make([]T, 0, len(resp.Hits))
-		for _, hit := range resp.Hits {
-			var hitData T
-			dErr := hit.DecodeInto(&hitData)
-			if dErr != nil {
-				return search.Result[T]{}, dErr
-			}
-			hits = append(hits, hitData)
-		}
+	var resp struct {
+		Hits               []T   `json:"hits"`
+		EstimatedTotalHits int64 `json:"estimatedTotalHits"`
+		Offset             int64 `json:"offset"`
+		Limit              int64 `json:"limit"`
+		ProcessingTimeMs   int64 `json:"processingTimeMs"`
+	}
+	if err := json.Unmarshal(*raw, &resp); err != nil {
+		return search.Result[T]{}, fmt.Errorf("meilisearch: decode search response: %w", err)
+	}
+	hits := resp.Hits
+	if len(hits) == 0 {
+		hits = nil
 	}
 	return search.Result[T]{
 		Hits:       hits,

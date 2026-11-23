@@ -19,6 +19,13 @@ func TestNewClientRedactsCredentialsOnInvalidURLs(t *testing.T) {
 		"redis:/alice:" + secret + "@127.0.0.1:6379/0",
 		"redis:/:" + secret + "@127.0.0.1:6379",
 		"rediss:/alice:" + secret + "@localhost/0",
+		// A reserved character in the password ends the authority early, so
+		// net/url reports the password as a bad port or escape.
+		"redis://alice:" + secret + "/tail@127.0.0.1:6379/0",
+		"redis://:" + secret + "/tail@127.0.0.1:6379",
+		"redis://alice:" + secret + "?x@127.0.0.1:6379",
+		"redis://alice:" + secret + "#x@127.0.0.1:6379",
+		"redis://alice:" + secret + "%zz@127.0.0.1:6379",
 	} {
 		_, err := NewClient(Config{URL: bad})
 		if err == nil {

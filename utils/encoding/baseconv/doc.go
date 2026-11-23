@@ -18,7 +18,7 @@
 //
 // # Algorithms
 //
-// Power-of-two alphabets (2, 4, ..., 64 characters) use a bitwise path; with
+// Power-of-two alphabets (2, 4, ..., 256 characters) use a bitwise path; with
 // the same 32-character alphabet the output matches encoding/base32. Other
 // lengths (base62) use a big-integer path that preserves leading zero bytes
 // as leading alphabet[0] characters. Padding is emitted only on the bitwise

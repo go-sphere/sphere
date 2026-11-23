@@ -90,8 +90,10 @@ func InitFromEnv() error {
 
 // NextId returns the next ID from the process-global generator. Its signature
 // fits ent's DefaultFunc. If neither Init nor InitFromEnv ran, the first call
-// builds the generator from WORKER_ID; when that value is malformed this and
-// every later call panics, since no fallback worker ID can keep IDs unique.
+// builds the generator from WORKER_ID; when that value is malformed, or the
+// generator cannot be built (the system clock reads earlier than the 2024
+// epoch), this and every later call panics with that error, since no fallback
+// can keep IDs unique.
 func NextId() int64 {
 	globalOnce.Do(initFromEnv)
 	g := global
@@ -127,6 +129,14 @@ func install(workerID uint16, err error) {
 		globalErr = err
 		return
 	}
+	// The generator panics on a clock that reads earlier than the epoch. Left
+	// to escape, that panic would still consume globalOnce and leave both
+	// global and globalErr nil, so every later NextId would panic(nil).
+	defer func() {
+		if r := recover(); r != nil {
+			globalErr = fmt.Errorf("idgenerator: %v", r)
+		}
+	}()
 	global = newDefaultIdGenerator(workerID)
 }
 

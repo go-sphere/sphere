@@ -39,7 +39,8 @@
 //   - Empty codes are never stored or accepted.
 //   - If storing succeeds but the Sender fails, the code stays stored and the
 //     send still counts against the quota.
-//   - RandomCode uses crypto/rand and panics on entropy failure.
+//   - RandomCode uses crypto/rand, which aborts the process if the system
+//     entropy source fails.
 //
 // Manager and VerificationSystem are safe for concurrent use.
 package captcha

@@ -13,11 +13,11 @@ import (
 func Test_bytesToInt64(t *testing.T) {
 	t.Parallel()
 
-	if _, err := bytesToInt64(int64ToBytes(42)); err != nil {
+	if _, err := bytesToInt64([]byte{0, 0, 0, 0, 0, 0, 0, 42}); err != nil {
 		t.Fatalf("the canonical eight-byte form must decode: %v", err)
 	}
 
-	// Anything other than the eight bytes int64ToBytes produces is not an
+	// Anything other than the eight bytes Int64ToBase32/62 encode is not an
 	// encoding this package emitted, and accepting it would make decoding
 	// many-to-one.
 	for _, size := range []int{0, 1, 4, 7, 9} {

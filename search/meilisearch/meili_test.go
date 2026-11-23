@@ -3,7 +3,10 @@ package meilisearch
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"os"
 	"testing"
+	"time"
 
 	"github.com/go-sphere/sphere/search"
 	"github.com/meilisearch/meilisearch-go"
@@ -15,36 +18,39 @@ type Article struct {
 	Content string `json:"content"`
 }
 
-/*
-docker run -it --rm \
-  -p 7700:7700 \
-  -v $(pwd)/meili_data:/meili_data \
-  getmeili/meilisearch:latest
-*/
-
+// TestSearcher runs against a real Meilisearch server and is opt-in, so a
+// plain `go test` never writes to whatever happens to listen on the default
+// port:
+//
+//	docker run -it --rm -p 7700:7700 -e MEILI_MASTER_KEY=test-master-key getmeili/meilisearch:latest
+//	MEILISEARCH_TEST_HOST=http://localhost:7700 MEILISEARCH_TEST_API_KEY=test-master-key go test ./search/meilisearch
+//
+// It works in its own index and deletes it afterwards.
 func TestSearcher(t *testing.T) {
+	host := os.Getenv("MEILISEARCH_TEST_HOST")
+	if host == "" {
+		t.Skip("MEILISEARCH_TEST_HOST is not set; skipping the live Meilisearch test")
+	}
 	manager, err := NewServiceManager(Config{
-		Host:   "http://localhost:7700",
-		APIKey: "8IdbIxzCm86BaD8ZkT4SGv9vaipY1Ax7i0sz_Qv8wTI",
+		Host:   host,
+		APIKey: os.Getenv("MEILISEARCH_TEST_API_KEY"),
 	})
 	if err != nil {
 		t.Fatalf("Failed to create service manager: %v", err)
 	}
-	// The constructor no longer probes the server, so check availability here and
-	// skip when Meilisearch is not reachable (e.g. in CI without a running server).
-	if _, err := manager.service.Health(context.Background()); err != nil {
-		t.Skipf("Meilisearch server not available, skipping test: %v", err)
-	}
 	t.Cleanup(func() {
 		_ = manager.Close()
 	})
-	searcher, err := NewSearcher[Article](manager, "articles", PrimaryKey("id"))
+	ctx := context.Background()
+	indexName := fmt.Sprintf("sphere_test_articles_%d", time.Now().UnixNano())
+	t.Cleanup(func() {
+		_, _ = manager.service.DeleteIndex(ctx, indexName)
+	})
+	searcher, err := NewSearcher[Article](manager, indexName, PrimaryKey("id"))
 	if err != nil {
 		t.Errorf("Failed to create searcher: %v", err)
 		return
 	}
-
-	ctx := context.Background()
 
 	articles := []Article{
 		{

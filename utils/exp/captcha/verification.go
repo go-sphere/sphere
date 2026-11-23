@@ -1,11 +1,12 @@
 package captcha
 
 import (
-	"crypto/rand"
 	"crypto/subtle"
 	"errors"
 	"sync"
 	"time"
+
+	"github.com/go-sphere/sphere/utils/internal/randtext"
 )
 
 const (
@@ -47,7 +48,8 @@ type VerificationCode struct {
 // verificationStorage is the in-process store for codes, per-number rate-limit
 // counters, failure counts, and lockouts. Nothing is persisted.
 type verificationStorage struct {
-	Store map[string][]VerificationCode
+	// Store holds the one active code per number; SaveCode replaces it.
+	Store map[string]VerificationCode
 
 	MinuteCounts map[string]int
 	DailyCounts  map[string]int
@@ -70,27 +72,15 @@ type verificationStorage struct {
 
 func (s *verificationStorage) cleanExpired(number string, now time.Time) {
 	captcha, ok := s.Store[number]
-	if !ok {
+	if !ok || captcha.ExpiresAt.After(now) {
 		return
 	}
-	var validCaptcha []VerificationCode
-	for _, capt := range captcha {
-		if capt.ExpiresAt.After(now) {
-			validCaptcha = append(validCaptcha, capt)
-		}
-	}
-	if len(validCaptcha) == 0 {
-		// Drop the key entirely instead of leaving an empty slice behind, so the
-		// map does not retain one entry per number ever seen.
-		delete(s.Store, number)
-		// The failure counter and freeze exist to protect outstanding codes from
-		// brute forcing. With no code left there is nothing to guess, so keeping
-		// them would only leak memory.
-		delete(s.FailedAttempts, number)
-		delete(s.LockedUntil, number)
-		return
-	}
-	s.Store[number] = validCaptcha
+	delete(s.Store, number)
+	// The failure counter and freeze exist to protect outstanding codes from
+	// brute forcing. With no code left there is nothing to guess, so keeping
+	// them would only leak memory.
+	delete(s.FailedAttempts, number)
+	delete(s.LockedUntil, number)
 }
 
 // forgetIdle drops all per-number bookkeeping once the number's daily rate-limit
@@ -146,7 +136,7 @@ func NewVerificationSystem(conf VerificationConfig) *VerificationSystem {
 	return &VerificationSystem{
 		config: conf,
 		store: &verificationStorage{
-			Store:            make(map[string][]VerificationCode, DefaultStoreSize),
+			Store:            make(map[string]VerificationCode, DefaultStoreSize),
 			MinuteCounts:     make(map[string]int, DefaultStoreSize),
 			DailyCounts:      make(map[string]int, DefaultStoreSize),
 			MinuteTimestamps: make(map[string]time.Time, DefaultStoreSize),
@@ -201,11 +191,10 @@ func (s *VerificationSystem) SaveCode(number string, code string, expiresIn time
 	// above and the old code is replaced below.
 	delete(s.store.LockedUntil, number)
 
-	newCaptcha := VerificationCode{
+	s.store.Store[number] = VerificationCode{
 		Code:      code,
 		ExpiresAt: now.Add(expiresIn),
 	}
-	s.store.Store[number] = []VerificationCode{newCaptcha}
 	if s.lastSweep.IsZero() {
 		s.lastSweep = now
 	} else if now.Sub(s.lastSweep) >= time.Minute {
@@ -249,24 +238,16 @@ func (s *VerificationSystem) Verify(number, code string) bool {
 		delete(s.store.FailedAttempts, number)
 	}
 
-	caps, ok := s.store.Store[number]
-	if !ok || len(caps) == 0 {
+	captcha, ok := s.store.Store[number]
+	if !ok {
 		return false
 	}
 
-	for i, captcha := range caps {
-		if subtle.ConstantTimeCompare([]byte(captcha.Code), []byte(code)) == 1 {
-			// Consume the matched code so it cannot be replayed.
-			remaining := append(caps[:i], caps[i+1:]...)
-			if len(remaining) == 0 {
-				delete(s.store.Store, number)
-				delete(s.store.FailedAttempts, number)
-			} else {
-				s.store.Store[number] = remaining
-				s.store.FailedAttempts[number] = 0
-			}
-			return true
-		}
+	if subtle.ConstantTimeCompare([]byte(captcha.Code), []byte(code)) == 1 {
+		// Consume the matched code so it cannot be replayed.
+		delete(s.store.Store, number)
+		delete(s.store.FailedAttempts, number)
+		return true
 	}
 
 	s.store.FailedAttempts[number]++
@@ -296,68 +277,36 @@ func (s *VerificationSystem) CleanExpired() {
 
 func (s *VerificationSystem) cleanExpiredLocked(now time.Time) {
 	s.lastSweep = now
-	numbers := make([]string, 0, len(s.store.Store))
 	for number := range s.store.Store {
-		numbers = append(numbers, number)
-	}
-	for _, number := range numbers {
 		s.store.cleanExpired(number, now)
 	}
 
 	// Numbers whose codes are already gone still hold counters, so sweep the
 	// rate-limit maps too rather than only the ones that had codes this round.
-	numbers = numbers[:0]
 	for number := range s.store.DailyTimestamps {
-		numbers = append(numbers, number)
-	}
-	for _, number := range numbers {
 		s.store.forgetIdle(number, now)
 	}
 }
 
-// GetCaptchaCount returns how many codes are stored for number. It does not
-// expire entries first, so the count can include codes past ExpiresAt.
+// GetCaptchaCount returns how many codes are stored for number: 1 while it has
+// an active code, otherwise 0. It does not expire entries first, so the count
+// can include a code past ExpiresAt.
 func (s *VerificationSystem) GetCaptchaCount(number string) int {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return len(s.store.Store[number])
+	if _, ok := s.store.Store[number]; ok {
+		return 1
+	}
+	return 0
 }
 
 // RandomCode generates a random numeric verification code of the specified length.
 // Each digit is drawn from crypto/rand so the issued code is not predictable from
 // previously observed codes; a verification code is a security token and must not
-// come from a non-cryptographic generator. Returns an empty string if length is 0.
-// It panics if the system entropy source fails, since that is an unrecoverable
-// condition and returning a guessable code instead would be worse.
+// come from a non-cryptographic generator. Returns an empty string if length is
+// not positive, which the empty-code guards in SaveCode and Verify reject. A
+// failing system entropy source aborts the process inside crypto/rand rather
+// than yielding a guessable code.
 func RandomCode(length int) string {
-	// A negative length would panic in make; report it as "no code" and let the
-	// empty-code guards in SaveCode/Verify reject it.
-	if length <= 0 {
-		return ""
-	}
-	// Largest multiple of 10 in [0, 256) so rejection sampling stays uniform.
-	const maxDigitByte = 256 - (256 % 10)
-	code := make([]byte, length)
-	var stackBuf [32]byte
-	buf := stackBuf[:]
-	if length > len(stackBuf) {
-		buf = make([]byte, min(length+length/8+8, 1024))
-	}
-	for i := 0; i < length; {
-		need := min(len(buf), (length-i)+(length-i)/8+4)
-		if _, err := rand.Read(buf[:need]); err != nil {
-			panic("captcha: crypto/rand failed: " + err.Error())
-		}
-		for _, b := range buf[:need] {
-			if b >= maxDigitByte {
-				continue
-			}
-			code[i] = '0' + b%10
-			i++
-			if i == length {
-				break
-			}
-		}
-	}
-	return string(code)
+	return randtext.String("0123456789", length)
 }
