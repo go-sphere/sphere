@@ -37,9 +37,8 @@ var ErrNilCache = errors.New("nscache: cache is required")
 // prefix, so with namespaces "a" and "a:b" the keys of "a:b" also carry the
 // "a:" prefix, and DelAll or Keys on "a" would reach into "a:b".
 type NSCache[S any] struct {
-	namespace string
-	prefix    string
-	cache     cache.Cache[S]
+	prefix string
+	cache  cache.Cache[S]
 }
 
 // NewNSCache wraps cache with a key prefix of namespace + ":". It assumes the
@@ -47,9 +46,8 @@ type NSCache[S any] struct {
 // namespace read from configuration or other external input.
 func NewNSCache[S any](namespace string, cache cache.Cache[S]) *NSCache[S] {
 	return &NSCache[S]{
-		namespace: namespace,
-		prefix:    namespace + ":",
-		cache:     cache,
+		prefix: namespace + ":",
+		cache:  cache,
 	}
 }
 
@@ -73,7 +71,7 @@ func isNilCache[S any](c cache.Cache[S]) bool {
 	}
 	v := reflect.ValueOf(c)
 	switch v.Kind() {
-	case reflect.Pointer, reflect.Interface, reflect.Map, reflect.Slice, reflect.Chan, reflect.Func:
+	case reflect.Pointer, reflect.Map, reflect.Slice, reflect.Chan, reflect.Func:
 		return v.IsNil()
 	default:
 		return false
@@ -116,15 +114,6 @@ func (n *NSCache[S]) MultiSet(ctx context.Context, valMap map[string]S) error {
 }
 
 func (n *NSCache[S]) MultiGet(ctx context.Context, keys []string) (map[string]S, error) {
-	if len(keys) == 0 {
-		res, err := n.cache.MultiGet(ctx, nil)
-		if err != nil {
-			return nil, err
-		}
-		if len(res) == 0 {
-			return make(map[string]S), nil
-		}
-	}
 	prefixedKeys := make([]string, len(keys))
 	for i, k := range keys {
 		prefixedKeys[i] = n.keygen(k)

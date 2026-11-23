@@ -38,7 +38,9 @@
 //	}
 //	u, found, err := users.Get(ctx, "user:1")
 //
-//	// Read-through: call the builder on a miss and store its result.
+//	// Read-through: call the builder on a miss and store its result. With
+//	// cache.WithSingleflight the builder serves every concurrent caller, so
+//	// give it a context of its own rather than this caller's ctx.
 //	u, found, err = cache.GetEx(ctx, users, "user:2", func() (User, error) {
 //		return loadUser(ctx, 2)
 //	}, cache.WithExpiration(time.Minute))

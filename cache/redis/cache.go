@@ -227,10 +227,13 @@ func escapeGlob(s string) string {
 
 // Close releases resources owned by this cache. When the Redis client was
 // injected (not owned), Close is a no-op and leaves the client open for its
-// owner to close; only a client created by this cache is closed here.
+// owner to close; only a client created by this cache is closed here. Close
+// is idempotent.
 func (c *ByteCache) Close() error {
 	if c.owned {
-		return c.client.Close()
+		if err := c.client.Close(); err != nil && !errors.Is(err, redis.ErrClosed) {
+			return err
+		}
 	}
 	return nil
 }

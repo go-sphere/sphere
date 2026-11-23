@@ -84,14 +84,7 @@ func NewDatabaseWithOptions(opts badger.Options) (*Database, error) {
 }
 
 func (d *Database) Set(ctx context.Context, key string, val []byte) error {
-	d.closeMu.RLock()
-	defer d.closeMu.RUnlock()
-	if err := d.checkOpenLocked(); err != nil {
-		return err
-	}
-	return d.db.Update(func(txn *badger.Txn) error {
-		return txn.SetEntry(badger.NewEntry([]byte(key), val))
-	})
+	return d.SetWithTTL(ctx, key, val, 0)
 }
 
 func (d *Database) SetWithTTL(ctx context.Context, key string, val []byte, expiration time.Duration) error {
@@ -117,31 +110,7 @@ func (d *Database) SetWithTTL(ctx context.Context, key string, val []byte, expir
 // badger's transaction size limit is committed in several transactions, so on
 // error the chunks committed before it stay written (see cache.Bulk).
 func (d *Database) MultiSet(ctx context.Context, valMap map[string][]byte) error {
-	d.closeMu.RLock()
-	defer d.closeMu.RUnlock()
-	if err := d.checkOpenLocked(); err != nil {
-		return err
-	}
-	if len(valMap) == 0 {
-		return nil
-	}
-	w := d.newBatchWriter()
-	defer w.discard()
-	for k, v := range valMap {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		err := w.write(func(txn *badger.Txn) error {
-			return txn.SetEntry(badger.NewEntry([]byte(k), v))
-		})
-		if err != nil {
-			return err
-		}
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	return w.commit()
+	return d.MultiSetWithTTL(ctx, valMap, 0)
 }
 
 // MultiSetWithTTL stores every entry with the same expiration, splitting the

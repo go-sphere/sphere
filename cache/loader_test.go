@@ -320,6 +320,97 @@ func TestGetExSingleflightStarterCancelStillFills(t *testing.T) {
 	})
 }
 
+// TestGetExSingleflightStarterDeadlineStillFills is the deadline counterpart of
+// the cancel case above. The shared write used to run under the starter's
+// deadline, so a build that outlasted it reached the waiter but was never
+// stored: on a backend that honours ctx, every such flight ended the same way.
+func TestGetExSingleflightStarterDeadlineStillFills(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := ctxCheckingCache[string]{mcache.NewMapCache[string]()}
+		group := &singleflight.Group{}
+		gate := make(chan struct{})
+		builder := func() (string, error) {
+			<-gate
+			return "shared", nil
+		}
+
+		starterCtx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		starterDone := make(chan error, 1)
+		go func() {
+			_, _, err := cache.GetEx(starterCtx, c, "k", builder, cache.WithSingleflight(group))
+			starterDone <- err
+		}()
+		synctest.Wait()
+
+		var waiterVal string
+		var waiterErr error
+		var wg sync.WaitGroup
+		wg.Go(func() {
+			waiterVal, _, waiterErr = cache.GetEx(t.Context(), c, "k", builder, cache.WithSingleflight(group))
+		})
+		synctest.Wait()
+
+		// Both callers are parked on the build; the starter's deadline passes.
+		if err := <-starterDone; !errors.Is(err, context.DeadlineExceeded) {
+			close(gate)
+			wg.Wait()
+			t.Fatalf("starter err = %v, want context.DeadlineExceeded", err)
+		}
+		close(gate)
+		wg.Wait()
+		if waiterErr != nil || waiterVal != "shared" {
+			t.Fatalf("waiter = (%q, %v), want (\"shared\", nil)", waiterVal, waiterErr)
+		}
+		if val, found, err := c.Get(t.Context(), "k"); err != nil || !found || val != "shared" {
+			t.Fatalf("backfilled entry = (%q, %v, %v), want (\"shared\", true, nil)", val, found, err)
+		}
+	})
+}
+
+// TestGetExBuilderErrorReturnsZero pins that a failed build returns the zero
+// value on both load paths. Without singleflight GetEx used to hand back
+// whatever the builder returned next to its error.
+func TestGetExBuilderErrorReturnsZero(t *testing.T) {
+	boom := errors.New("boom")
+	builder := func() (int, error) { return 42, boom }
+	for name, opts := range map[string][]cache.Option{
+		"plain":        nil,
+		"singleflight": {cache.WithSingleflight(&singleflight.Group{})},
+	} {
+		val, found, err := cache.GetEx(t.Context(), mcache.NewMapCache[int](), "k", builder, opts...)
+		if val != 0 || found || !errors.Is(err, boom) {
+			t.Errorf("%s: GetEx = (%d, %v, %v), want (0, false, boom)", name, val, found, err)
+		}
+	}
+}
+
+// TestDynamicTTLAcceptsNilInterfaceValue pins that a nil value of an interface
+// type reaches its calculator. A type assertion on nil always fails, so the
+// write used to be rejected as a calculator type mismatch.
+func TestDynamicTTLAcceptsNilInterfaceValue(t *testing.T) {
+	c := newRecordingCache[any]()
+	called := false
+	err := cache.Set[any](t.Context(), c, "k", nil, cache.WithDynamicTTL(func(v any) (bool, time.Duration) {
+		called = true
+		return true, time.Minute
+	}))
+	if err != nil || !called {
+		t.Fatalf("Set(nil) = %v, calculator called = %v; want nil and true", err, called)
+	}
+	if c.setWithTTLCalls != 1 || c.lastTTL != time.Minute {
+		t.Fatalf("SetWithTTL calls = %d, ttl = %v; want 1 and 1m", c.setWithTTLCalls, c.lastTTL)
+	}
+
+	// A nil value is still a mismatch for a calculator of a concrete type.
+	err = cache.Set[any](t.Context(), c, "k", nil, cache.WithDynamicTTL(func(string) (bool, time.Duration) {
+		return true, time.Minute
+	}))
+	if !errors.Is(err, cache.ErrTTLCalculatorType) {
+		t.Fatalf("Set(nil) with a string calculator = %v, want ErrTTLCalculatorType", err)
+	}
+}
+
 // TestGetExSingleflightBuilderPanic checks that a builder panic surfaces in
 // the calling goroutine, where a recovery middleware can catch it, rather than
 // on a goroutine nobody can recover.

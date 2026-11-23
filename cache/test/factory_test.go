@@ -1,10 +1,11 @@
 // Package test is the cross-driver contract suite for cache.Cache.
 //
-// Every ByteCache driver (memory, mcache, redis, badgerdb, nocache) is
-// registered here and run against the same cases: CRUD, TTL (including
-// zero/negative), batches, GetDel, Close, and KeyLister where supported.
-// Add a new driver by returning it from statefulByteCacheFactories rather
-// than writing a parallel suite.
+// Every stateful ByteCache driver (memory, mcache, badgerdb, redis, and
+// nscache over mcache) is returned from statefulByteCacheFactories and run
+// against the same cases: CRUD, TTL (including zero/negative), batches,
+// GetDel, Close, and KeyLister where supported. nocache stores nothing and
+// has its own factory, noCacheFactory. Add a new driver by returning it from
+// statefulByteCacheFactories rather than writing a parallel suite.
 package test
 
 import (
@@ -60,12 +61,8 @@ func statefulByteCacheFactories() []byteCacheFactory {
 		{
 			name: "redis",
 			new: func(tb testing.TB) cache.ByteCache {
-				t, ok := tb.(*testing.T)
-				if !ok {
-					tb.Fatalf("redis test factory requires *testing.T")
-				}
-				t.Helper()
-				client := redistest.NewTestRedisClient(t)
+				tb.Helper()
+				client := redistest.NewTestRedisClient(tb)
 				c := redis.NewByteCache(client)
 				tb.Cleanup(func() { _ = c.Close() })
 				return c

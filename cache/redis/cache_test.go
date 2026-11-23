@@ -48,6 +48,19 @@ func TestCloseOwnership(t *testing.T) {
 	})
 }
 
+// TestCloseIsIdempotent pins that closing an owned cache twice is not an
+// error, as for the other drivers: a shutdown that retries Close must not
+// report a failure for a cache that is already closed.
+func TestCloseIsIdempotent(t *testing.T) {
+	mr := miniredis.RunT(t)
+	c := NewByteCacheWithOptions(&redisv9.Options{Addr: mr.Addr()})
+	for i := range 2 {
+		if err := c.Close(); err != nil {
+			t.Fatalf("Close #%d = %v, want nil", i+1, err)
+		}
+	}
+}
+
 func TestKeys(t *testing.T) {
 	ctx := context.Background()
 	c := newTestCache(t)

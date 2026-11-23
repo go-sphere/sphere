@@ -160,23 +160,7 @@ func (m *Cache[T]) SetAllowAsyncWrites(allow bool) {
 // matches the cache TTL contract; negative TTLs are rejected up front. After
 // Close, Set returns cache.ErrClosed.
 func (m *Cache[T]) Set(ctx context.Context, key string, val T) error {
-	m.closeMu.RLock()
-	defer m.closeMu.RUnlock()
-	if m.closed {
-		return cache.ErrClosed
-	}
-	shard := fnv32(key) % numGetDelShards
-	m.mutationShards[shard].Lock()
-	defer m.mutationShards[shard].Unlock()
-	var cost int64 = 1
-	if m.calculateCost {
-		cost = 0
-	}
-	m.cache.Set(key, cloneValue(val), cost)
-	if !m.allowAsyncWrites.Load() {
-		m.cache.Wait()
-	}
-	return nil
+	return m.SetWithTTL(ctx, key, val, 0)
 }
 
 func (m *Cache[T]) SetWithTTL(ctx context.Context, key string, val T, expiration time.Duration) error {
@@ -203,28 +187,7 @@ func (m *Cache[T]) SetWithTTL(ctx context.Context, key string, val T, expiration
 }
 
 func (m *Cache[T]) MultiSet(ctx context.Context, valMap map[string]T) error {
-	m.closeMu.RLock()
-	defer m.closeMu.RUnlock()
-	if m.closed {
-		return cache.ErrClosed
-	}
-	if len(valMap) == 0 {
-		return nil
-	}
-	var shardBuf [numGetDelShards]int
-	shards := lockMapMutationShards(m.mutationShards[:], valMap, &shardBuf)
-	defer m.unlockMutationShards(shards)
-	for k, v := range valMap {
-		var cost int64 = 1
-		if m.calculateCost {
-			cost = 0
-		}
-		m.cache.Set(k, cloneValue(v), cost)
-	}
-	if !m.allowAsyncWrites.Load() {
-		m.cache.Wait()
-	}
-	return nil
+	return m.MultiSetWithTTL(ctx, valMap, 0)
 }
 
 func (m *Cache[T]) MultiSetWithTTL(ctx context.Context, valMap map[string]T, expiration time.Duration) error {

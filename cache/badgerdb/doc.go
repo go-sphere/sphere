@@ -22,10 +22,11 @@
 //
 // DelAll enumerates keys and deletes them in batches; it does not call DropAll
 // (unsafe against concurrent reads). The scan+delete is not atomic. GetDel
-// retries badger.ErrConflict until success, miss, or ctx.Err(). Keys and
-// TTLs are rounded up to whole seconds. The empty key "", keys prefixed with
-// "!badger!", and keys longer than BadgerDB's key-size limit (65000 bytes) are
-// rejected (badger.ErrEmptyKey / badger.ErrInvalidKey). MultiSet,
+// retries badger.ErrConflict until success, miss, or ctx.Err(). TTLs are
+// rounded up to whole seconds. Writes reject the empty key ""
+// (badger.ErrEmptyKey), keys prefixed with "!badger!" (badger.ErrInvalidKey)
+// and keys longer than BadgerDB's key-size limit of 65000 bytes (an error with
+// no sentinel); reading a reserved or over-long key is a miss. MultiSet,
 // MultiSetWithTTL and MultiDel commit a batch in one transaction unless it
 // exceeds badger's transaction size limit, in which case they commit it in
 // several. NewDatabase and NewDatabaseWithOptions own the DB;

@@ -42,9 +42,7 @@ type loadOptions struct {
 }
 
 func newOptions(opts ...Option) *loadOptions {
-	defaults := &loadOptions{
-		expiration: -1,
-	}
+	defaults := &loadOptions{}
 	for _, opt := range opts {
 		if opt != nil {
 			opt(defaults)
@@ -70,7 +68,7 @@ func WithExpiration(expiration time.Duration) Option {
 func WithNeverExpire() Option {
 	return func(o *loadOptions) {
 		o.hasTTL = false
-		o.expiration = -1
+		o.expiration = 0
 		o.ttlCalculator = nil
 	}
 }
@@ -80,7 +78,14 @@ func WithNeverExpire() Option {
 //
 // A caller whose ctx ends while it waits returns ctx.Err() with found=false;
 // the shared build and its cache write keep running for the other callers,
-// the write under the starting caller's ctx without its cancellation.
+// the write under the starting caller's ctx without its cancellation or
+// deadline.
+//
+// The builder that runs is the starting caller's, on behalf of every caller
+// that joins. It takes no ctx, so one that closes over its caller's ctx ties
+// the shared build to that caller: when that ctx ends, the build fails for
+// everyone waiting. Give a shared builder a context of its own, for example
+// context.WithoutCancel(ctx) with a timeout.
 //
 // Calls are deduplicated by cache key alone, so a group must not be shared
 // between loads of different value types (the merged result is asserted to T
@@ -107,7 +112,9 @@ func WithDynamicTTL[T any](calculator func(value T) (bool, time.Duration)) Optio
 				return false, 0, ErrTTLCalculatorType
 			}
 			typed, ok := value.(T)
-			if !ok {
+			// A nil value has no dynamic type to assert on, but it is a valid T
+			// when T is an interface type; typed is then T's zero value, nil.
+			if !ok && (value != nil || any(typed) != nil) {
 				return false, 0, ErrTTLCalculatorType
 			}
 			hasTTL, expiration := calculator(typed)
@@ -119,56 +126,47 @@ func WithDynamicTTL[T any](calculator func(value T) (bool, time.Duration)) Optio
 // Set writes value through c, applying TTL options. WithDynamicTTL sees the
 // original value, not encoded bytes.
 func Set[T any](ctx context.Context, c ExpirableCache[T], key string, value T, options ...Option) error {
-	return setValueWithOptions(ctx, c, key, value, value, newOptions(options...))
+	return setValueWithOptions(ctx, c, key, value, newOptions(options...))
 }
 
-func setValueWithOptions[S, T any](ctx context.Context, c ExpirableCache[S], key string, storedValue S, ttlSource T, opts *loadOptions) error {
-	if opts.ttlCalculator != nil {
-		hasTTL, expiration, err := opts.ttlCalculator(ttlSource)
-		if err != nil {
-			return err
-		}
-		if hasTTL {
-			return c.SetWithTTL(ctx, key, storedValue, expiration)
-		}
-		return c.Set(ctx, key, storedValue)
+// resolveTTL reports whether value is stored with a TTL, and which: the
+// dynamic calculator's answer for value when one is set, otherwise the static
+// option.
+func (o *loadOptions) resolveTTL(value any) (hasTTL bool, expiration time.Duration, err error) {
+	if o.ttlCalculator != nil {
+		return o.ttlCalculator(value)
 	}
-	if opts.hasTTL {
-		return c.SetWithTTL(ctx, key, storedValue, opts.expiration)
+	return o.hasTTL, o.expiration, nil
+}
+
+func setValueWithOptions[T any](ctx context.Context, c ExpirableCache[T], key string, value T, opts *loadOptions) error {
+	hasTTL, expiration, err := opts.resolveTTL(value)
+	if err != nil {
+		return err
 	}
-	return c.Set(ctx, key, storedValue)
+	if hasTTL {
+		return c.SetWithTTL(ctx, key, value, expiration)
+	}
+	return c.Set(ctx, key, value)
 }
 
 func setObjectWithOptions[T any](ctx context.Context, c ExpirableByteCache, e codec.Encoder, key string, value T, opts *loadOptions) error {
 	if e == nil {
 		return errors.New("cache: nil encoder")
 	}
-	if opts.ttlCalculator != nil {
-		hasTTL, expiration, err := opts.ttlCalculator(value)
-		if err != nil {
-			return err
-		}
-		if hasTTL && expiration < 0 {
-			return ErrInvalidTTL
-		}
-		data, err := e.Marshal(value)
-		if err != nil {
-			return err
-		}
-		if hasTTL {
-			return c.SetWithTTL(ctx, key, data, expiration)
-		}
-		return c.Set(ctx, key, data)
+	hasTTL, expiration, err := opts.resolveTTL(value)
+	if err != nil {
+		return err
 	}
-	if opts.hasTTL && opts.expiration < 0 {
+	if hasTTL && expiration < 0 {
 		return ErrInvalidTTL
 	}
 	data, err := e.Marshal(value)
 	if err != nil {
 		return err
 	}
-	if opts.hasTTL {
-		return c.SetWithTTL(ctx, key, data, opts.expiration)
+	if hasTTL {
+		return c.SetWithTTL(ctx, key, data, expiration)
 	}
 	return c.Set(ctx, key, data)
 }
@@ -237,7 +235,7 @@ func GetEx[T any](ctx context.Context, c ExpirableCache[T], key string, builder 
 		key,
 		c.Get,
 		func(ctx context.Context, k string, v T, opts *loadOptions) error {
-			return setValueWithOptions[T, T](ctx, c, k, v, v, opts)
+			return setValueWithOptions(ctx, c, k, v, opts)
 		},
 		builder,
 		options...,
@@ -300,10 +298,12 @@ func load[T any](
 		return newObj, err == nil, err
 	}
 	newObj, err := builder()
-	if err == nil {
-		writeBack(ctx, key, newObj, setter, opts)
+	if err != nil {
+		var zero T
+		return zero, false, err
 	}
-	return newObj, err == nil, err
+	writeBack(ctx, key, newObj, setter, opts)
+	return newObj, true, nil
 }
 
 // writeBack stores a freshly built value. The caller already holds the value,
@@ -318,11 +318,15 @@ func writeBack[T any](ctx context.Context, key string, obj T, setter func(contex
 	}
 }
 
+// writeBackTimeout bounds the cache write of a shared build, which runs
+// detached from every caller's context.
+const writeBackTimeout = 30 * time.Second
+
 // loadShared runs builder at most once per key across concurrent callers of
 // group and stores its result. The shared build runs on its own goroutine and
-// writes under ctx stripped of cancellation, so a caller whose ctx ends stops
-// waiting with ctx.Err() while the build and write still complete for the
-// callers that remain. A builder panic is re-raised in every waiting caller.
+// writes under ctx stripped of cancellation and deadline, so a caller whose
+// ctx ends stops waiting with ctx.Err() while the build and write still
+// complete for the callers that remain. A builder panic is re-raised in every waiting caller.
 func loadShared[T any](
 	ctx context.Context,
 	group *singleflight.Group,
@@ -338,8 +342,12 @@ func loadShared[T any](
 	if err := ctx.Err(); err != nil {
 		return zero, err
 	}
+	// The starter's deadline is dropped along with its cancellation: a build
+	// that outlasts it would otherwise reach the waiters and still never be
+	// stored. The write gets a bound of its own instead, so a backend that
+	// never answers cannot keep the flight, and every later call for the key,
+	// waiting forever.
 	writeBase := context.WithoutCancel(ctx)
-	deadline, hasDeadline := ctx.Deadline()
 	ch := group.DoChan(key, func() (val any, err error) {
 		// DoChan re-panics on a fresh goroutine, which no caller can recover,
 		// so carry the panic back to the callers instead.
@@ -350,12 +358,8 @@ func loadShared[T any](
 		}()
 		nObj, err := builder()
 		if err == nil {
-			writeCtx := writeBase
-			if hasDeadline {
-				var cancel context.CancelFunc
-				writeCtx, cancel = context.WithDeadline(writeBase, deadline)
-				defer cancel()
-			}
+			writeCtx, cancel := context.WithTimeout(writeBase, writeBackTimeout)
+			defer cancel()
 			writeBack(writeCtx, key, nObj, setter, opts)
 		}
 		return nObj, err

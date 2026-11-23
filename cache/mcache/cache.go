@@ -58,12 +58,7 @@ func NewByteCache() *Map[string, []byte] {
 }
 
 func (t *Map[K, S]) Set(ctx context.Context, key K, val S) error {
-	t.rw.Lock()
-	defer t.rw.Unlock()
-
-	t.store[key] = cloneValue(val)
-	delete(t.expiration, key)
-	return nil
+	return t.SetWithTTL(ctx, key, val, 0)
 }
 
 func (t *Map[K, S]) SetWithTTL(ctx context.Context, key K, val S, expiration time.Duration) error {
@@ -84,14 +79,7 @@ func (t *Map[K, S]) SetWithTTL(ctx context.Context, key K, val S, expiration tim
 }
 
 func (t *Map[K, S]) MultiSet(ctx context.Context, valMap map[K]S) error {
-	t.rw.Lock()
-	defer t.rw.Unlock()
-
-	for key, val := range valMap {
-		t.store[key] = cloneValue(val)
-		delete(t.expiration, key)
-	}
-	return nil
+	return t.MultiSetWithTTL(ctx, valMap, 0)
 }
 
 func (t *Map[K, S]) MultiSetWithTTL(ctx context.Context, valMap map[K]S, expiration time.Duration) error {
