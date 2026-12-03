@@ -8,6 +8,21 @@ changelog" below points at the ones most likely to surprise an upgrade.
 
 ## Unreleased
 
+### Breaking changes
+
+- `search`, `search/meilisearch`, `server/service/reverseproxy` and
+  `utils/exp/captcha` moved to the `github.com/go-sphere/x` module, with the
+  same APIs. Update the imports:
+
+  | Before | After |
+  |---|---|
+  | `github.com/go-sphere/sphere/search` | `github.com/go-sphere/x/search` |
+  | `github.com/go-sphere/sphere/search/meilisearch` | `github.com/go-sphere/x/search/meilisearch` |
+  | `github.com/go-sphere/sphere/server/service/reverseproxy` | `github.com/go-sphere/x/reverseproxy` |
+  | `github.com/go-sphere/sphere/utils/exp/captcha` | `github.com/go-sphere/x/captcha` |
+
+  sphere no longer requires `github.com/meilisearch/meilisearch-go`.
+
 ### Added
 
 - `boot.RunContext`: `Run` with a parent context. Cancelling it requests the

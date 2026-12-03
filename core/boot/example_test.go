@@ -12,7 +12,7 @@ import (
 // ExampleAddBeforeStart_readinessProbe shows how to fail fast when a critical
 // backend is unreachable at startup.
 //
-// Constructors such as redis.NewClient (and meilisearch.NewServiceManager) build
+// Constructors such as redis.NewClient build
 // their clients lazily and deliberately do NOT probe the backend at construction
 // time, so a bad host does not block or panic inside New. When you want an eager
 // readiness check, opt into one as a before-start hook. Use a bounded context so a

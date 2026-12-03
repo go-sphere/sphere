@@ -1,6 +1,6 @@
 // Package randtext draws random strings from crypto/rand. It backs the
-// exported generators in utils/secure, utils/encoding/numconv and
-// utils/exp/captcha, so they share one sampling loop.
+// exported generators in utils/secure and utils/encoding/numconv, so they
+// share one sampling loop.
 package randtext
 
 import "crypto/rand"

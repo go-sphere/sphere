@@ -7,3 +7,11 @@
 # baseline, apidiff stops reporting what that release shipped, and the check
 # rejects entries it no longer reports. The changes themselves stay recorded
 # under the release's "Breaking changes" heading in CHANGELOG.md.
+
+# search, search/meilisearch, server/service/reverseproxy and utils/exp/captcha
+# moved to github.com/go-sphere/x as search, search/meilisearch, reverseproxy
+# and captcha, with unchanged APIs. Only the import path changes.
+- package github.com/go-sphere/sphere/search: removed
+- package github.com/go-sphere/sphere/search/meilisearch: removed
+- package github.com/go-sphere/sphere/server/service/reverseproxy: removed
+- package github.com/go-sphere/sphere/utils/exp/captcha: removed
