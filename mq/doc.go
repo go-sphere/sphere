@@ -42,8 +42,8 @@
 // processing it loses it, and so does a redis consumer that cannot decode it
 // (redis.DecodeError carries the raw bytes). Nothing is redelivered. A Publish
 // retried after an error can enqueue the record twice. Background jobs that
-// need retries belong in scheduler/asynq (scheduler.WithMaxRetry), with
-// idempotent handlers.
+// need retries belong in a job queue such as scheduler/asynq in
+// github.com/go-sphere/x (scheduler.WithMaxRetry), with idempotent handlers.
 //
 // Close is driver-split. memory Close stops the queue; Consume and TryConsume
 // drain remaining messages and then return an error. redis Close is a no-op:

@@ -23,6 +23,18 @@ changelog" below points at the ones most likely to surprise an upgrade.
 
   sphere no longer requires `github.com/meilisearch/meilisearch-go`.
 
+- `scheduler`, `scheduler/cron` and `scheduler/asynq` moved to the
+  `github.com/go-sphere/x` module, with the same APIs. Update the imports:
+
+  | Before | After |
+  |---|---|
+  | `github.com/go-sphere/sphere/scheduler` | `github.com/go-sphere/x/scheduler` |
+  | `github.com/go-sphere/sphere/scheduler/cron` | `github.com/go-sphere/x/scheduler/cron` |
+  | `github.com/go-sphere/sphere/scheduler/asynq` | `github.com/go-sphere/x/scheduler/asynq` |
+
+  sphere no longer requires `github.com/hibiken/asynq` and
+  `github.com/robfig/cron/v3`.
+
 ### Added
 
 - `boot.RunContext`: `Run` with a parent context. Cancelling it requests the
@@ -46,9 +58,7 @@ changelog" below points at the ones most likely to surprise an upgrade.
   freshly built value fails. The caller still gets the value and a nil error.
 - `mq`: the package and `Queue` documentation now state that consuming is
   destructive, with no acknowledgement or redelivery. No behaviour changed.
-- `scheduler.WithTimeout` (an `EnqueueOption`) and `asynq.WithJobTimeout` bound a
-  single run of a task and of a periodic job; without them asynq cancels a
-  handler's context after 30 minutes. `httpz.AbortWithPanic` is the shared
+- `httpz.AbortWithPanic` is the shared
   render step for a recovered panic (`WithRecover`, `logger.RecoveryLog`).
 - `httpz.AbortedError` returns the error `AbortWithJsonError` rendered, and
   `logger.Log` records it as the `error` attr of the access entry: an error

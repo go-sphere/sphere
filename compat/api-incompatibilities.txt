@@ -15,3 +15,11 @@
 - package github.com/go-sphere/sphere/search/meilisearch: removed
 - package github.com/go-sphere/sphere/server/service/reverseproxy: removed
 - package github.com/go-sphere/sphere/utils/exp/captcha: removed
+
+# scheduler, scheduler/cron and scheduler/asynq moved to github.com/go-sphere/x
+# with unchanged APIs. Only the import path changes. scheduler/test was the
+# contract suite and moved with them.
+- package github.com/go-sphere/sphere/scheduler: removed
+- package github.com/go-sphere/sphere/scheduler/asynq: removed
+- package github.com/go-sphere/sphere/scheduler/cron: removed
+- package github.com/go-sphere/sphere/scheduler/test: removed

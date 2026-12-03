@@ -106,13 +106,12 @@ Each backend-bound package exposes a small generic interface and one or more dri
 - `cache` — `Cache[S]` (= `Core[S] + Bulk[S] + TTL[S] + Evictor + io.Closer`), `ExpirableCache[S]`, and aliases `ByteCache` / `ExpirableByteCache`. Drivers: `memory`, `mcache`, `redis`, `badgerdb`, `nscache` (namespaced), `nocache`. `codec_cache.go` and `loader.go` layer serialization and read-through loading on top.
 - `mq` — `Queue[T]`, `PubSub[T]`, combined `MessageQueue[T]`. Drivers: `memory`, `redis`.
 - `storage` — `Storage` (upload/download/delete/move/copy) and `CDNStorage` (+ `URLHandler` + `UploadAuthorizer` for direct-to-storage uploads). Drivers: `local`, `s3`, `qiniu`, `kvcache` (stores blobs in a `cache.ByteCache`). `fileserver` exposes HTTP upload/download routes and `CDNStorage`; `urlhandler` and `storageerr` are shared helpers.
-- `scheduler` — `Cron` (`scheduler/cron`) and `Producer`/`Consumer`/`Scheduler` (`scheduler/asynq`).
 - `infra` — client constructors for `infra/redis` and `infra/sqlite`.
 - `log` — `Logger` interface (`BaseLogger + ContextLogger + FormatLogger`) over a `Backend`. Package-level functions (`log.Info`, `log.Errorf`, …) use an `atomic.Pointer[coreLogger]` global initialized to a `StdioBackend`; call `log.InitWithBackends(...)` early in `main` to swap it. `log/zapx` is the zap-backed implementation; structured attrs are constructed with `log.String`, `log.Any`, `log.Err`, etc.
 
 ### Test layout
 
-Tests are co-located with source as `_test.go` files. Cross-driver contract tests live under `<pkg>/test/` (`cache/test`, `mq/test`, `scheduler/test`, `storage/test`, each with a `factory_test.go` listing the drivers) and exercise every driver against the same interface; when adding a new driver, register it with these contract tests instead of writing parallel ad-hoc cases. Shared fixtures like an embedded Redis live in `internal/redistest`. Prefer table-driven tests with `t.Run` (existing suites in `cache/test` and `utils` are the pattern to follow).
+Tests are co-located with source as `_test.go` files. Cross-driver contract tests live under `<pkg>/test/` (`cache/test`, `mq/test`, `storage/test`, each with a `factory_test.go` listing the drivers) and exercise every driver against the same interface; when adding a new driver, register it with these contract tests instead of writing parallel ad-hoc cases. Shared fixtures like an embedded Redis live in `internal/redistest`. Prefer table-driven tests with `t.Run` (existing suites in `cache/test` and `utils` are the pattern to follow).
 
 ## Compatibility and change records
 
@@ -128,6 +127,6 @@ The public API is a contract with downstream layouts; preserve backward compatib
 - Single Go module at the repo root; do not introduce nested modules or `go.work`.
 - Constructors are `New<Type>`; context is always the first parameter on context-aware funcs.
 - Imports are managed by `goimports` via `make fmt` — do not hand-order them.
-- Commits use Conventional Commits with the package as scope: `<type>(<scope>): <imperative summary>` (e.g. `fix(storage): …`, `feat(scheduler): …`); `!` plus a `BREAKING CHANGE:` footer for approved breaks. PRs should include the `go test ./...` evidence and call out which top-level packages were touched.
+- Commits use Conventional Commits with the package as scope: `<type>(<scope>): <imperative summary>` (e.g. `fix(storage): …`, `feat(cache): …`); `!` plus a `BREAKING CHANGE:` footer for approved breaks. PRs should include the `go test ./...` evidence and call out which top-level packages were touched.
 - `code_review/` and `.agents/` (both gitignored) hold past review notes and agent scratch, not a description of the current code.
 - `core/boot` has no package init side effects: the process timezone is the host's unless `main` calls `boot.InitTimezone` (templates call `boot.InitTimezone(boot.DefaultTimezone)`, i.e. `Asia/Shanghai`, first thing in `main`).

@@ -54,7 +54,7 @@ verify: check
 	$(GO) test -race ./...
 
 # Contract suites live in separate packages (cache/test, mq/test,
-# scheduler/test, storage/test), so plain `go test -cover` reports the drivers
+# storage/test), so plain `go test -cover` reports the drivers
 # they exercise at 0%. -coverpkg credits every test binary's hits to the
 # library packages; test-support packages are excluded so they do not dilute
 # the total.
