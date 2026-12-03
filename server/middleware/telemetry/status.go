@@ -29,7 +29,7 @@ func responseStatus(ctx httpx.Context, err error) int {
 // context.Canceled to 500 and swallows returned handler errors via
 // AbortWithJsonError, which must not mark the server span or metrics as failed.
 func clientCanceled(ctx httpx.Context, reqCtx context.Context, err error) bool {
-	if err == nil && ctx != nil {
+	if err == nil {
 		err = httpz.AbortedError(ctx)
 	}
 	return err != nil && reqCtx != nil && errors.Is(reqCtx.Err(), context.Canceled) && errors.Is(err, context.Canceled)

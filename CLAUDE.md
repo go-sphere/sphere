@@ -64,10 +64,11 @@ This is the `github.com/go-sphere/sphere` Go module — a library-only collectio
 
 ## Commands
 
-- `go test ./...` — full test suite; CI runs this on push/PR to `master`.
+- `go test ./...` — full test suite.
 - `go test ./<pkg>/...` — scope tests to one package (e.g. `go test ./cache/...`). Use this while iterating.
 - `go test -run TestName ./<pkg>` — run a single test.
-- `make deps-update` — update direct dependencies and tidy the module.
+- `make deps-update` — update direct dependencies and tidy the module. Rewrites `go.mod`; run only when asked.
+- `make tidy-check` — non-mutating `go mod tidy -diff`; `make build` — `go build ./...`.
 - `make fmt` — format Go code and imports.
 - `make lint` — run non-mutating format, vet, golangci-lint, and nilaway checks.
 - `make test` — run the full test suite.
@@ -75,15 +76,19 @@ This is the `github.com/go-sphere/sphere` Go module — a library-only collectio
 - `make verify` — run `make check` plus race-enabled tests.
 - `make api-compat` — check public Go API compatibility against the tagged baseline via `apidiff`.
 - `make cover` — coverage via `-coverpkg`, so drivers exercised only by the `<pkg>/test` contract suites are credited (plain `go test -cover` shows them at 0%). Writes `coverage.out`; informational, not a CI gate.
-- `TAG=v0.0.1 make add-tags` / `make del-tags` — release tag management (signed tags pushed to origin).
+- `TAG=v0.0.1 make add-tags` / `make del-tags` — release tag management (signed tags pushed to origin). Never run without explicit approval.
+
+CI (`.github/workflows/build.yml`) runs tidy-check, build, lint, test, `go test -race ./...` and `make api-compat`, so `make verify && make api-compat` reproduces it locally.
 
 `nilaway` is part of the lint gate; new code must keep nil-handling explicit or it will fail there.
+
+The Makefile exports `GOWORK=off`, so `make` targets build against the versions pinned in `go.mod`. A local, gitignored `go.work` may point at sibling checkouts (`../httpx`, `../httpx/stdx`); bare `go test` / `go build` then use those, which can hide or cause differences from CI. Prefix with `GOWORK=off` when results must match CI.
 
 ## Architecture
 
 ### Lifecycle model (`core/task` + `core/boot`)
 
-Everything that runs is modeled as a `task.Task` with `Identifier()`, `Start(ctx)`, `Stop(ctx)`. Composition is done with `task.Group`, which starts members concurrently and cancels the group when any member fails. `boot.Application` is a `Task` wrapping a `Group`; `boot.Run(conf, builder, options...)` wires signal handling, before/after hooks, and a bounded shutdown timeout around it. When adding a new long-running component (HTTP server, MQ consumer, background worker), implement `task.Task` rather than inventing a parallel lifecycle.
+Everything that runs is modeled as a `task.Task` with `Identifier()`, `Start(ctx)`, `Stop(ctx)`. Composition is done with `task.Group`, which starts members concurrently and cancels the group when any member fails. `boot.Application` is a `Task` wrapping a `Group`; `boot.Run(conf, builder, options...)` (or `boot.RunContext` with a parent context whose cancellation acts like a signal) wires signal handling, before/after hooks, and a bounded shutdown timeout around it. When adding a new long-running component (HTTP server, MQ consumer, background worker), implement `task.Task` rather than inventing a parallel lifecycle, and check it with `core/task/tasktest.AssertLifecycleContract`.
 
 `core/safe` provides panic-safe goroutine launchers and deferred cleanup helpers that the task layer relies on; reach for them instead of bare `go func()` in library code.
 
@@ -107,12 +112,22 @@ Each backend-bound package exposes a small generic interface and one or more dri
 
 ### Test layout
 
-Tests are co-located with source as `_test.go` files. Cross-driver contract tests live under `<pkg>/test/` (e.g. `cache/test/interfaces_test.go`, `mq/test/queue_contract_test.go`, `storage/test/storage_contract_test.go`) and exercise every driver against the same interface; when adding a new driver, register it with these contract tests instead of writing parallel ad-hoc cases. Shared fixtures like an embedded Redis live in `internal/redistest`. Prefer table-driven tests with `t.Run` (existing suites in `cache/test` and `utils` are the pattern to follow).
+Tests are co-located with source as `_test.go` files. Cross-driver contract tests live under `<pkg>/test/` (`cache/test`, `mq/test`, `scheduler/test`, `storage/test`, each with a `factory_test.go` listing the drivers) and exercise every driver against the same interface; when adding a new driver, register it with these contract tests instead of writing parallel ad-hoc cases. Shared fixtures like an embedded Redis live in `internal/redistest`. Prefer table-driven tests with `t.Run` (existing suites in `cache/test` and `utils` are the pattern to follow).
+
+## Compatibility and change records
+
+The public API is a contract with downstream layouts; preserve backward compatibility of exported identifiers unless a break has been explicitly approved.
+
+- `make api-compat` (`scripts/check-api-compat.sh`) diffs the API against the latest `v*` tag with `apidiff`. Every reported incompatibility must be listed in `compat/api-incompatibilities.txt`, and every entry there must still be reported — stale entries fail the check. The list is reset in the first commit after each release tag.
+- Runtime behaviour changes with an unchanged signature go in `compat/behavior-changes.md` under `## Unreleased`, each with a `Contract test:` line naming the test that pins it (or `none`).
+- User-visible changes go in the `## Unreleased` section of `CHANGELOG.md`.
+- `internal/compatconsumer` is a compile-only consumer of the primary public contracts; update it when such a contract changes on purpose.
 
 ## Conventions
 
 - Single Go module at the repo root; do not introduce nested modules or `go.work`.
 - Constructors are `New<Type>`; context is always the first parameter on context-aware funcs.
 - Imports are managed by `goimports` via `make fmt` — do not hand-order them.
-- Commit subjects follow `<type>: <imperative summary>` (`feat`, `fix`, `refactor`, `chore`, …) and stay under ~70 chars. PRs should include the `go test ./...` evidence and call out which top-level packages were touched.
+- Commits use Conventional Commits with the package as scope: `<type>(<scope>): <imperative summary>` (e.g. `fix(storage): …`, `feat(scheduler): …`); `!` plus a `BREAKING CHANGE:` footer for approved breaks. PRs should include the `go test ./...` evidence and call out which top-level packages were touched.
+- `code_review/` and `.agents/` (both gitignored) hold past review notes and agent scratch, not a description of the current code.
 - `core/boot` has no package init side effects: the process timezone is the host's unless `main` calls `boot.InitTimezone` (templates call `boot.InitTimezone(boot.DefaultTimezone)`, i.e. `Asia/Shanghai`, first thing in `main`).

@@ -125,10 +125,7 @@ func (g *JwtAuth[T]) parseToken(signedToken string) (T, error) {
 	// Therefore, you must pass a pointer to claims, and also ensure that *T is of type jwt.Claims.
 	if jwtClaims, ok := any(&claims).(jwt.Claims); ok {
 		_, err := jwt.ParseWithClaims(signedToken, jwtClaims, g.keyFunc, jwt.WithExpirationRequired())
-		if err != nil {
-			return claims, err
-		}
-		return claims, nil
+		return claims, err
 	}
 	// Otherwise T is a pointer type. Verify the signature first, on a MapClaims
 	// view decoded with json.Decoder so a forged payload fails HMAC before the

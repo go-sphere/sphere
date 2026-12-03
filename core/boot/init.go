@@ -15,7 +15,7 @@ const DefaultTimezone = "Asia/Shanghai"
 var versionPrinter atomic.Pointer[func(string)]
 
 func printVersion(version string) {
-	if p := versionPrinter.Load(); p != nil && *p != nil {
+	if p := versionPrinter.Load(); p != nil {
 		(*p)(version)
 		return
 	}

@@ -38,7 +38,7 @@ type Database struct {
 }
 
 func (d *Database) checkOpenLocked() error {
-	if d.owned && d.closed {
+	if d.closed {
 		return badger.ErrDBClosed
 	}
 	return nil
@@ -211,10 +211,7 @@ func (d *Database) Get(ctx context.Context, key string) ([]byte, bool, error) {
 			return err
 		}
 		val, err = item.ValueCopy(nil)
-		if err != nil {
-			return err
-		}
-		return nil
+		return err
 	})
 	if err != nil {
 		if errors.Is(err, badger.ErrKeyNotFound) {
@@ -364,9 +361,6 @@ const delAllBatchSize = 1000
 // Like the nscache equivalent, this is not atomic: a key written between the
 // scan and the delete survives.
 func (d *Database) DelAll(ctx context.Context) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
 	var seekKey []byte
 	for {
 		if err := ctx.Err(); err != nil {

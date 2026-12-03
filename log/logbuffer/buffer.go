@@ -150,8 +150,6 @@ func New(capacity int, options ...log.Option) *Buffer {
 	b.attrs = withPreset(nil, opts.Attrs)
 	if opts.MinLevel != nil {
 		b.minLevel = *opts.MinLevel
-	} else {
-		b.minLevel = log.LevelDebug
 	}
 	return b
 }
@@ -309,7 +307,9 @@ func (b *Buffer) Subscribe(opts SubscribeOptions) *Subscription {
 		// the entire retained ring.
 		if opts.FromSeq < b.nextSeq-1 {
 			oldest := b.oldestSeqLocked()
-			if oldest > opts.FromSeq+1 && b.count > 0 {
+			// FromSeq < nextSeq-1 implies count > 0: publish advances count
+			// and nextSeq together under mu, and count never shrinks.
+			if oldest > opts.FromSeq+1 {
 				sub.Truncated = true
 			}
 			sub.Backfill = b.collectLocked(opts.FromSeq, -1, opts.MinLevel)
@@ -345,9 +345,6 @@ func (b *Buffer) History(beforeSeq uint64, limit int, minLevel log.Level) (entri
 			}
 			entries = append(entries, e)
 		}
-		if seq == oldest {
-			break
-		}
 	}
 	slices.Reverse(entries)
 	return entries, more
@@ -364,9 +361,6 @@ func (b *Buffer) LatestSeq() uint64 {
 // oldestSeqLocked returns the oldest retained sequence number, or nextSeq
 // when the ring is empty.
 func (b *Buffer) oldestSeqLocked() uint64 {
-	if b.count == 0 {
-		return b.nextSeq
-	}
 	return b.nextSeq - uint64(b.count)
 }
 

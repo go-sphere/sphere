@@ -92,12 +92,10 @@ func (l *Online) Middleware(keygen func(ctx httpx.Context) string, ttl time.Dura
 				// error.
 				return ErrNotInitialized
 			}
-			if l.done != nil {
-				select {
-				case <-l.done:
-					return next(ctx)
-				default:
-				}
+			select {
+			case <-l.done:
+				return next(ctx)
+			default:
 			}
 			key := keygen(ctx)
 			if key != "" {

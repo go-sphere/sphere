@@ -309,7 +309,7 @@ func (s *Server) serveAPI(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.objects[dst] = obj
-		if segments[0] == "move" && src != dst {
+		if segments[0] == "move" {
 			delete(s.objects, src)
 		}
 		writeJSON(w, http.StatusOK, map[string]any{})

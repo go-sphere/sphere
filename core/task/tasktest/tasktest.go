@@ -121,8 +121,8 @@ func startInBackground(t *testing.T, ctx context.Context, tk task.Task) <-chan a
 func awaitStart(t *testing.T, done <-chan any) {
 	t.Helper()
 	select {
-	case r, ok := <-done:
-		if ok && r != nil {
+	case r := <-done:
+		if r != nil {
 			t.Errorf("tasktest: Start panicked: %v", r)
 		}
 	case <-time.After(contractTimeout):

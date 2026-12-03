@@ -106,11 +106,7 @@ func WithHeaderLoader(header string) Option {
 // WithCookieLoader loads the token from the named cookie. A missing cookie is an error.
 func WithCookieLoader(cookieName string) Option {
 	return WithLoader(func(ctx httpx.Context) (string, error) {
-		cookie, err := ctx.Cookie(cookieName)
-		if err != nil {
-			return "", err
-		}
-		return cookie, nil
+		return ctx.Cookie(cookieName)
 	})
 }
 

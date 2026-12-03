@@ -47,15 +47,11 @@ const (
 func writeFileAtomic(destPath string, src io.Reader) error {
 	mode := defaultFileMode
 	if stat, err := os.Stat(destPath); err == nil {
-		if !stat.Mode().IsRegular() && !removeEmptyDir(destPath) {
-			return errors.New("destination exists and is not a regular file")
-		}
-		if !stat.Mode().IsRegular() {
-			stat = nil
-		}
-		// Preserve the permissions of the file being replaced.
-		if stat != nil {
+		if stat.Mode().IsRegular() {
+			// Preserve the permissions of the file being replaced.
 			mode = stat.Mode().Perm()
+		} else if !removeEmptyDir(destPath) {
+			return errors.New("destination exists and is not a regular file")
 		}
 	} else if !os.IsNotExist(err) {
 		return err
@@ -157,7 +153,6 @@ func NewClient(conf Config) (*Client, error) {
 	if err != nil {
 		return nil, err
 	}
-	rootDir = filepath.Clean(rootDir)
 	err = os.MkdirAll(rootDir, 0o750)
 	if err != nil {
 		return nil, err
@@ -191,7 +186,7 @@ func (c *Client) resolveKeyPath(key string) (string, string, error) {
 	if err != nil {
 		return "", "", err
 	}
-	filePath := filepath.Clean(filepath.Join(rootDir, filepath.Clean(normalizedKey)))
+	filePath := filepath.Join(rootDir, filepath.Clean(normalizedKey))
 	rel, err := filepath.Rel(rootDir, filePath)
 	if err != nil {
 		return "", "", err

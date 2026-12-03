@@ -214,9 +214,7 @@ func (r *groupRun) runStage(stageIdx int, stage []Task, ctxDone *<-chan struct{}
 	startResults := make(chan startResult, len(stage))
 	startedIDs := r.ids[stageIdx]
 	finished := make([]bool, len(stage))
-	for i, t := range stage {
-		task := t
-		idx := i
+	for idx, task := range stage {
 		id := startedIDs[idx]
 		go func() {
 			err := execute(r.runCtx, id, task, func(taskCtx context.Context, current Task) error {

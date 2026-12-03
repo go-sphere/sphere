@@ -467,11 +467,7 @@ func (s *Client) DeleteFile(ctx context.Context, key string) error {
 	if err != nil {
 		return err
 	}
-	err = s.client.RemoveObject(ctx, s.config.Bucket, key, minio.RemoveObjectOptions{})
-	if err != nil {
-		return err
-	}
-	return nil
+	return s.client.RemoveObject(ctx, s.config.Bucket, key, minio.RemoveObjectOptions{})
 }
 
 // MoveFile relocates a file from source to destination key within the S3 bucket.
@@ -507,11 +503,7 @@ func (s *Client) MoveFile(ctx context.Context, sourceKey string, destinationKey 
 	if err != nil {
 		return err
 	}
-	err = s.client.RemoveObject(ctx, s.config.Bucket, sourceKey, minio.RemoveObjectOptions{})
-	if err != nil {
-		return err
-	}
-	return nil
+	return s.client.RemoveObject(ctx, s.config.Bucket, sourceKey, minio.RemoveObjectOptions{})
 }
 
 // CopyFile duplicates a file from source to destination key within the S3 bucket.

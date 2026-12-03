@@ -86,7 +86,7 @@ func NewCDNAdapter(conf Config, cache cache.ByteCache, store storage.Storage, op
 		return nil, errors.New("cache is required")
 	}
 	closeOwned := func(err error) (*FileServer, error) {
-		if opts.ownsCache && cache != nil {
+		if opts.ownsCache {
 			if closeErr := cache.Close(); closeErr != nil {
 				return nil, errors.Join(err, closeErr)
 			}

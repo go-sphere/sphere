@@ -134,18 +134,7 @@ func NewGroup(tasks ...Task) *Group {
 
 // NewGroupWithOptions creates a task group with explicit options.
 func NewGroupWithOptions(tasks []Task, options ...GroupOption) *Group {
-	opts := groupOptions{cleanupTimeout: defaultCleanupTimeout}
-	for _, option := range options {
-		if option == nil {
-			continue
-		}
-		option(&opts)
-	}
-	return &Group{
-		waves: [][]Task{slices.Clone(tasks)},
-		opts:  opts,
-		state: groupStateInit,
-	}
+	return NewStagedGroupWithOptions([][]Task{tasks}, options...)
 }
 
 // NewStagedGroup creates a task group whose members are organized into ordered
@@ -188,7 +177,6 @@ func NewStagedGroupWithOptions(waves [][]Task, options ...GroupOption) *Group {
 	return &Group{
 		waves: copiedWaves,
 		opts:  opts,
-		state: groupStateInit,
 	}
 }
 
@@ -359,8 +347,7 @@ func (g *Group) stopTasks(ctx context.Context, waves [][]Task, ids [][]string, s
 		}
 
 		var stopWG sync.WaitGroup
-		for i, t := range wave {
-			task := t
+		for i, task := range wave {
 			id := waveIDs[i]
 			stopWG.Go(func() {
 				mark(id, 1)
@@ -379,23 +366,13 @@ func (g *Group) stopTasks(ctx context.Context, waves [][]Task, ids [][]string, s
 	if upToWave < 0 {
 		return
 	}
-	if upToWave >= len(waves) {
-		upToWave = len(waves) - 1
-	}
 	for i := upToWave; i >= 0; i-- {
 		stopWave(i, waves[i], ids[i])
 	}
 }
 
-func (g *Group) cleanupTimeout() time.Duration {
-	return g.opts.cleanupTimeout
-}
-
 func (g *Group) cleanupContext(outer context.Context) (context.Context, context.CancelFunc) {
-	if outer == nil {
-		outer = context.Background()
-	}
-	timeout := g.cleanupTimeout()
+	timeout := g.opts.cleanupTimeout
 	if timeout <= 0 {
 		return context.WithCancel(outer)
 	}

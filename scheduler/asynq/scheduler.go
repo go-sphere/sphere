@@ -136,7 +136,7 @@ func newAsynqRuntime(cfg Config, applied options, baseCtxStore *atomic.Pointer[c
 	for _, fn := range applied.serverConfig {
 		fn(&serverCfg)
 	}
-	if serverCfg.BaseContext == nil && baseCtxStore != nil {
+	if serverCfg.BaseContext == nil {
 		serverCfg.BaseContext = func() context.Context {
 			if ptr := baseCtxStore.Load(); ptr != nil {
 				return *ptr
@@ -575,9 +575,9 @@ func (s *Scheduler) Stop(ctx context.Context) error {
 		// the channel that reports when the server has fully drained.
 		s.stopped.Store(true)
 		s.state.Store(stateStopping)
-		if s.cancel != nil {
-			s.cancel()
-		}
+		// Start assigns s.cancel under s.mu in the same critical section that
+		// enters stateRunning, so it is set here.
+		s.cancel()
 
 		// The whole teardown runs off the lock and off the caller's goroutine:
 		// cron.Shutdown and server.Stop wait on Redis I/O and ignore ctx, so

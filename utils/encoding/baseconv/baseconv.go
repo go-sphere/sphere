@@ -93,12 +93,7 @@ func (e *BaseEncoding) encodeBitwise(data []byte, bitsPerChar int) string {
 	outputChars := (inputBits + bitsPerChar - 1) / bitsPerChar
 	paddingNeeded := 0
 	if e.padChar != 0 {
-		switch bitsPerChar {
-		case 6: // base64
-			paddingNeeded = (4 - (outputChars % 4)) % 4
-		case 5: // base32
-			paddingNeeded = (8 - (outputChars % 8)) % 8
-		}
+		paddingNeeded = e.expectedPadding(outputChars)
 	}
 
 	var result strings.Builder
@@ -200,10 +195,6 @@ func (e *BaseEncoding) DecodeString(encoded string) ([]byte, error) {
 	// naming the same bytes) — see ErrNonCanonical.
 	if e.padChar != 0 && padCount != e.expectedPadding(len(data)) {
 		return nil, fmt.Errorf("%w: invalid padding length %d", ErrNonCanonical, padCount)
-	}
-
-	if len(data) == 0 {
-		return []byte{}, nil
 	}
 
 	bitsPerChar, bitwise := powerOfTwoBits(e.base)

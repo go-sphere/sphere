@@ -162,11 +162,7 @@ func (c *Client) DeleteFile(ctx context.Context, key string) error {
 	if err != nil {
 		return err
 	}
-	err = c.cache.Del(ctx, key)
-	if err != nil {
-		return err
-	}
-	return nil
+	return c.cache.Del(ctx, key)
 }
 
 // MoveFile relocates a file from source to destination key within cache storage.
@@ -205,11 +201,7 @@ func (c *Client) MoveFile(ctx context.Context, sourceKey string, destinationKey 
 	if err != nil {
 		return err
 	}
-	err = c.cache.Del(ctx, sourceKey)
-	if err != nil {
-		return err
-	}
-	return nil
+	return c.cache.Del(ctx, sourceKey)
 }
 
 // CopyFile duplicates a file from source to destination key within cache storage,
@@ -267,8 +259,5 @@ func (c *Client) CopyFile(ctx context.Context, sourceKey string, destinationKey 
 	} else {
 		err = c.cache.Set(ctx, destinationKey, value)
 	}
-	if err != nil {
-		return err
-	}
-	return nil
+	return err
 }

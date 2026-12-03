@@ -114,8 +114,8 @@ func run(ctx context.Context, t task.Task, options *options) error {
 		signal.Stop(quit)
 		shutdownReason = fmt.Sprintf("signal %v", sig)
 		log.Infof("Received shutdown signal: %v", sig)
-	case err, ok := <-startErr:
-		if ok && err != nil {
+	case err := <-startErr:
+		if err != nil {
 			startError = err
 			shutdownReason = "task error"
 			log.Error("Task start error", log.Err(err))
@@ -127,7 +127,7 @@ func run(ctx context.Context, t task.Task, options *options) error {
 		shutdownReason = "context cancelled"
 		log.Info("Context cancelled")
 	}
-	if quit != nil && shutdownReason != "" && !strings.HasPrefix(shutdownReason, "signal") {
+	if quit != nil && !strings.HasPrefix(shutdownReason, "signal") {
 		// The shutdown was not started by a signal, so quit is still subscribed
 		// and would swallow every later one. Absorb a first signal as a repeat
 		// request and hand the next to the runtime's default action, as in the
@@ -332,11 +332,8 @@ func joinStartResult(startErr <-chan error, shutdownCtx context.Context) error {
 	defer waitCancel()
 
 	select {
-	case err, ok := <-startErr:
-		if ok {
-			return err
-		}
-		return nil
+	case err := <-startErr:
+		return err
 	case <-waitCtx.Done():
 		// Start is being abandoned rather than joined. Any error it reports from
 		// here on is lost, so say so: otherwise a task that failed during a

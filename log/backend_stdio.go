@@ -46,7 +46,6 @@ type StdioBackend struct {
 // options. WithMinLevel is honored.
 func NewStdioBackend(options ...Option) *StdioBackend {
 	b := &StdioBackend{
-		attrs:    make(map[string]any),
 		minLevel: LevelDebug,
 	}
 	return b.apply(options...)

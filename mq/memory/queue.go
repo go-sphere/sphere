@@ -84,7 +84,7 @@ func (q *Queue[T]) Publish(ctx context.Context, topic string, data T) error {
 			return ErrQueueClosed
 		}
 		var tq *topicQueue[T]
-		if current, exists := q.queues[topic]; exists && current != nil {
+		if current := q.queues[topic]; current != nil {
 			tq = current
 		} else {
 			q.mu.RUnlock()
@@ -175,11 +175,11 @@ func (q *Queue[T]) TryConsume(ctx context.Context, topic string) (T, bool, error
 	// blocks, so it has no need for a channel to wait on, and polling an unknown
 	// topic must not allocate a queue that nothing will ever publish to.
 	q.mu.RLock()
-	tq, exists := q.queues[topic]
+	tq := q.queues[topic]
 	closed := q.closed
 	q.mu.RUnlock()
 
-	if exists && tq != nil {
+	if tq != nil {
 		select {
 		case data := <-tq.ch:
 			tq.signalFreed()
@@ -217,14 +217,14 @@ func (q *Queue[T]) PurgeQueue(ctx context.Context, topic string) error {
 		return err
 	}
 	q.mu.RLock()
-	tq, exists := q.queues[topic]
+	tq := q.queues[topic]
 	closed := q.closed
 	q.mu.RUnlock()
 
 	if closed {
 		return ErrQueueClosed
 	}
-	if !exists || tq == nil {
+	if tq == nil {
 		return nil
 	}
 
@@ -269,7 +269,7 @@ func (q *Queue[T]) DeleteQueue(ctx context.Context, topic string) error {
 	if q.closed {
 		return ErrQueueClosed
 	}
-	if tq, exists := q.queues[topic]; exists && tq != nil {
+	if tq := q.queues[topic]; tq != nil {
 		delete(q.queues, topic)
 		close(tq.gone)
 	}
@@ -294,13 +294,13 @@ func (q *Queue[T]) Close() error {
 
 func (q *Queue[T]) getOrCreateQueue(topic string) (*topicQueue[T], error) {
 	q.mu.RLock()
-	tq, exists := q.queues[topic]
+	tq := q.queues[topic]
 	closed := q.closed
 	q.mu.RUnlock()
 	if closed {
 		return nil, ErrQueueClosed
 	}
-	if exists && tq != nil {
+	if tq != nil {
 		return tq, nil
 	}
 
@@ -310,8 +310,8 @@ func (q *Queue[T]) getOrCreateQueue(topic string) (*topicQueue[T], error) {
 	if q.closed {
 		return nil, ErrQueueClosed
 	}
-	tq, exists = q.queues[topic]
-	if !exists || tq == nil {
+	tq = q.queues[topic]
+	if tq == nil {
 		tq = newTopicQueue[T](q.queueSize)
 		q.queues[topic] = tq
 	}
@@ -324,24 +324,24 @@ func (q *Queue[T]) getOrCreateQueue(topic string) (*topicQueue[T], error) {
 // queue for an unseen topic once closed.
 func (q *Queue[T]) consumeQueue(topic string) (*topicQueue[T], bool, error) {
 	q.mu.RLock()
-	tq, exists := q.queues[topic]
+	tq := q.queues[topic]
 	closed := q.closed
 	q.mu.RUnlock()
-	if exists && tq != nil {
+	if tq != nil {
 		return tq, closed, nil
 	}
 
 	q.mu.Lock()
 	defer q.mu.Unlock()
 
-	tq, exists = q.queues[topic]
+	tq = q.queues[topic]
 	if q.closed {
-		if !exists || tq == nil {
+		if tq == nil {
 			return nil, true, ErrQueueClosed
 		}
 		return tq, true, nil
 	}
-	if !exists || tq == nil {
+	if tq == nil {
 		tq = newTopicQueue[T](q.queueSize)
 		q.queues[topic] = tq
 	}

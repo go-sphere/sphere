@@ -35,8 +35,5 @@ func (a *ACL) Allow(subject, resource string) {
 // IsAllowed reports whether subject may access resource.
 // A missing subject or resource is denied.
 func (a *ACL) IsAllowed(subject, resource string) bool {
-	if subjectPerms, ok := a.permissions[subject]; ok {
-		return subjectPerms[resource] // return false if resource not found
-	}
-	return false
+	return a.permissions[subject][resource]
 }
