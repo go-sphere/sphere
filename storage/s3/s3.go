@@ -334,6 +334,9 @@ func (s *Client) UploadLocalFile(ctx context.Context, file string, key string) (
 // It implements storage.FileStater by reusing the S3 stat (HEAD) call.
 // A missing key fails with storageerr.ErrNotFound.
 func (s *Client) StatFile(ctx context.Context, key string) (storage.FileInfo, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	key, err := storage.NormalizeKey(key)
 	if err != nil {
 		return storage.FileInfo{}, err

@@ -525,7 +525,7 @@ func (m *Manager) newCleanupContext() (context.Context, context.CancelFunc) {
 }
 
 func (m *Manager) resultErr() error {
-	return errors.Join(m.startErr.Unwrap(), m.stopErr.Unwrap())
+	return joinStartStop(m.startErr.Unwrap(), m.stopErr.Unwrap())
 }
 
 func waitSignalWithContext(ctx context.Context, ch <-chan struct{}) error {

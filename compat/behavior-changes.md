@@ -91,7 +91,8 @@ Each keeps its signature and changes what a caller observes.
   directory standing where a key is written (upload, copy, move) instead of failing,
   and refuses a key whose file name starts with `.sphere-tmp-` with `ErrFileNameInvalid`.
 - **Scheduler and groups.** `task.Group`/`Manager` report a nested group's
-  failure once (`TestNestedGroupErrorIsReportedOnce`), and stages stopping after
+  failure once (`TestNestedGroupErrorIsReportedOnce`,
+  `TestManagerNestedGroupErrorIsReportedOnce`), and stages stopping after
   the shared budget share one 2s fallback (`TestStagesAfterTheBudgetShareOneFallback`).
   `RunContext` returns nil when its context ends during a before-start hook
   (`TestRunContextCancelledDuringBeforeStartHook`).

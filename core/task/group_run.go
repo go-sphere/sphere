@@ -351,21 +351,32 @@ func isJoined(err error) bool {
 }
 
 // dropReported returns the errors of stop that do not wrap an error already in
-// reported.
+// reported. stop is either a join of Stop errors (a Group's, or a Manager's
+// accumulated ones) or the single Stop error a Manager records for one task.
 func dropReported(stop, reported error) error {
 	if stop == nil || reported == nil {
 		return stop
 	}
 	joined, ok := stop.(interface{ Unwrap() []error })
 	if !ok {
+		if wrapsReported(stop, reported) {
+			return nil
+		}
 		return stop
 	}
 	var kept []error
 	for _, err := range joined.Unwrap() {
-		if inner := errors.Unwrap(err); inner != nil && isJoined(inner) && errors.Is(reported, inner) {
+		if wrapsReported(err, reported) {
 			continue
 		}
 		kept = append(kept, err)
 	}
 	return errors.Join(kept...)
+}
+
+// wrapsReported reports whether err wraps a joined error that reported
+// already carries.
+func wrapsReported(err, reported error) bool {
+	inner := errors.Unwrap(err)
+	return inner != nil && isJoined(inner) && errors.Is(reported, inner)
 }

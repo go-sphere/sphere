@@ -677,6 +677,9 @@ func TestS3ClientValidationAndContext(t *testing.T) {
 	if next != "" || !slices.Equal(keys, []string{"dir/nilctx.txt"}) {
 		t.Fatalf("ListFiles(///dir/) = %v, %q, want [dir/nilctx.txt], empty", keys, next)
 	}
+	if info, err := client.StatFile(nilCtx, "dir/nilctx.txt"); err != nil || info.Size != 2 {
+		t.Fatalf("StatFile(nil ctx) = %+v, %v; want size 2", info, err)
+	}
 
 	localHTML := filepath.Join(t.TempDir(), "payload.html")
 	if err := os.WriteFile(localHTML, []byte("<script>alert(1)</script>"), 0o600); err != nil {
