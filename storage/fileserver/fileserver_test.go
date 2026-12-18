@@ -20,6 +20,7 @@ import (
 	"github.com/go-sphere/sphere/cache/mcache"
 	"github.com/go-sphere/sphere/cache/memory"
 	"github.com/go-sphere/sphere/storage"
+	"github.com/go-sphere/sphere/storage/storageerr"
 )
 
 type noopStorage struct{}
@@ -455,5 +456,78 @@ func TestLimitedBodyMaxInt64AndMaxBytesErrorStatus(t *testing.T) {
 	httpHandler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusRequestEntityTooLarge {
 		t.Fatalf("uploader with MaxBytesError status = %d, want %d (body %s)", rec.Code, http.StatusRequestEntityTooLarge, rec.Body.String())
+	}
+}
+
+// trackedBody records whether a download reader was read or closed.
+type trackedBody struct {
+	io.Reader
+	read, closed bool
+}
+
+func (b *trackedBody) Read(p []byte) (int, error) { b.read = true; return b.Reader.Read(p) }
+func (b *trackedBody) Close() error               { b.closed = true; return nil }
+
+type bodyStorage struct {
+	noopStorage
+	body *trackedBody
+	err  error
+}
+
+func (s bodyStorage) DownloadFile(context.Context, string) (storage.DownloadResult, error) {
+	if s.err != nil {
+		return storage.DownloadResult{}, s.err
+	}
+	return storage.DownloadResult{Reader: s.body, MIME: "text/plain", Size: 5}, nil
+}
+
+// TestDownloaderAnswersHeadWithoutReadingTheBody pins that HEAD gets the same
+// headers as GET, Content-Length included, and that the stored object is
+// closed without being read: clients such as iOS's installer ask HEAD for a
+// download's size before they fetch it.
+func TestDownloaderAnswersHeadWithoutReadingTheBody(t *testing.T) {
+	serve := func(t *testing.T, store bodyStorage, method string) *httptest.ResponseRecorder {
+		t.Helper()
+		c := memory.NewByteCache()
+		t.Cleanup(func() { _ = c.Close() })
+		fs, err := NewCDNAdapter(Config{PutBase: "https://example.com/put", GetBase: "https://example.com/files"}, c, store)
+		if err != nil {
+			t.Fatal(err)
+		}
+		engine := stdx.New()
+		fs.RegisterFileDownloader(engine.Group("/files"))
+		rec := httptest.NewRecorder()
+		engine.(http.Handler).ServeHTTP(rec, httptest.NewRequest(method, "/files/docs/hello.txt", nil))
+		return rec
+	}
+
+	get := &trackedBody{Reader: strings.NewReader("hello")}
+	rec := serve(t, bodyStorage{body: get}, http.MethodGet)
+	if rec.Code != http.StatusOK || rec.Body.String() != "hello" || rec.Header().Get("Content-Length") != "5" {
+		t.Fatalf("GET = %d %q %v", rec.Code, rec.Body.String(), rec.Header())
+	}
+
+	head := &trackedBody{Reader: strings.NewReader("hello")}
+	rec = serve(t, bodyStorage{body: head}, http.MethodHead)
+	if rec.Code != http.StatusOK || rec.Body.Len() != 0 {
+		t.Fatalf("HEAD = %d with %d body bytes, want 200 and none", rec.Code, rec.Body.Len())
+	}
+	for key, want := range map[string]string{
+		"Content-Length":         "5",
+		"Content-Type":           "text/plain",
+		"Content-Disposition":    "attachment; filename=hello.txt",
+		"X-Content-Type-Options": "nosniff",
+	} {
+		if got := rec.Header().Get(key); got != want {
+			t.Errorf("HEAD %s = %q, want %q", key, got, want)
+		}
+	}
+	if head.read || !head.closed {
+		t.Errorf("HEAD read = %t, closed = %t, want the object closed without being read", head.read, head.closed)
+	}
+
+	rec = serve(t, bodyStorage{err: storageerr.ErrNotFound}, http.MethodHead)
+	if rec.Code != http.StatusNotFound {
+		t.Errorf("HEAD of a missing key = %d, want 404", rec.Code)
 	}
 }

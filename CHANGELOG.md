@@ -120,6 +120,11 @@ changelog" below points at the ones most likely to surprise an upgrade.
 
 ### Fixed
 
+- `storage/fileserver`: `RegisterFileDownloader` also answers HEAD. It
+  used to register GET only, and httpx does not answer HEAD for a GET route, so
+  a client that asks HEAD for the size before downloading (iOS's installer, for
+  one) got 405. HEAD returns the headers GET would, Content-Length included,
+  without reading the object.
 - `reverseproxy`: the cached copy of a response body is taken on the proxy's
   own read path. A helper goroutine reading the upstream body raced with
   `httputil.ReverseProxy` over `Response.Trailer`. The cache queue is bounded

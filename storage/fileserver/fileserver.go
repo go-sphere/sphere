@@ -244,18 +244,20 @@ func (a *FileServer) GenerateUploadAuth(ctx context.Context, req storage.UploadA
 	}, nil
 }
 
-// RegisterFileDownloader registers GET /*filename on route, serving
-// DownloadFile(filename) with its MIME type and size. Mount route at the path
-// of Config.GetBase. Responses carry X-Content-Type-Options: nosniff and,
-// unless WithInlineDownload is set, Content-Disposition: attachment; with
-// WithCacheControl they also carry Cache-Control. A missing object answers
-// 404 and an invalid key 400.
+// RegisterFileDownloader registers GET and HEAD /*filename on route, serving
+// DownloadFile(filename) with its MIME type and size. HEAD answers the same
+// status and headers, Content-Length included, without a body and without
+// reading the object; httpx does not answer HEAD for a GET route. Mount route
+// at the path of Config.GetBase. Responses carry X-Content-Type-Options:
+// nosniff and, unless WithInlineDownload is set, Content-Disposition:
+// attachment; with WithCacheControl they also carry Cache-Control. A missing
+// object answers 404 and an invalid key 400.
 func (a *FileServer) RegisterFileDownloader(route httpx.Router) {
 	cacheControl := a.opts.downloadCacheControl
 	inlineDownload := a.opts.inlineDownload
 	// The named wildcard registers as-is on every adapter; do not pass it
 	// through FixWildcardPathIfNeed, whose anonymous form httpx rejects.
-	route.Handle(http.MethodGet, "/*filename", func(ctx httpx.Context) error {
+	handler := func(ctx httpx.Context) error {
 		filename := normalizeWildcardParam(ctx.Param("filename"))
 		if filename == "" {
 			return httpx.NewNotFoundError("filename is required")
@@ -290,9 +292,21 @@ func (a *FileServer) RegisterFileDownloader(route httpx.Router) {
 		if !inlineDownload {
 			ctx.SetHeader("Content-Disposition", contentDisposition(filename))
 		}
+		mimeType := cmp.Or(result.MIME, "application/octet-stream")
+		if ctx.Method() == http.MethodHead {
+			// DataFromReader sets Content-Length from size, so an empty body
+			// gives HEAD the length without reading the object.
+			_ = result.Reader.Close()
+			return ctx.DataFromReader(200, mimeType, http.NoBody, result.Size)
+		}
+		// TODO: once httpx releases ServeContent, serve a result.Reader that is an
+		// io.ReadSeeker through it. That adds Range (206/416) and drops the HEAD
+		// special case above; keep DataFromReader for readers that cannot seek.
 		// result.Reader is expected to be closed by httpx.DataFromReader, so we don't close it here.
-		return ctx.DataFromReader(200, cmp.Or(result.MIME, "application/octet-stream"), result.Reader, result.Size)
-	})
+		return ctx.DataFromReader(200, mimeType, result.Reader, result.Size)
+	}
+	route.Handle(http.MethodGet, "/*filename", handler)
+	route.Handle(http.MethodHead, "/*filename", handler)
 }
 
 // contentDisposition builds an attachment disposition for key. The filename
