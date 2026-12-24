@@ -65,12 +65,12 @@
 // injected backend, so one [ByteCache] can back several of them; the caller
 // closes the backend.
 //
-// # DelAll blast radius
+// # DelAll
 //
-// The redis driver's DelAll is FlushDB of the selected Redis database, not this
-// wrapper's keys. memory and mcache clear the whole process cache. NSCache
-// deletes only its namespace. Do not share a Redis DB with mq keys if you call
-// DelAll on the cache.
+// memory, mcache and badgerdb clear the whole instance. NSCache deletes only its
+// namespace. The redis driver returns [ErrNotSupported], because the selected
+// database may also hold mq keys or other data: wrap it in nscache.NSCache, or
+// call its FlushDB to clear the database.
 //
 // [ErrClosed] is returned after Close only by the memory driver. mcache and
 // nocache Close are no-ops and later operations still succeed. redis and

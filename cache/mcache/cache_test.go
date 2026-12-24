@@ -6,6 +6,7 @@ import (
 	"slices"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -64,6 +65,31 @@ func TestKeysSkipsExpired(t *testing.T) {
 	if !slices.Contains(keys, "live") {
 		t.Fatalf("Keys missing live entry: %v", keys)
 	}
+}
+
+// TestExpiresAtTheRequestedTime checks both write paths in virtual time: an
+// entry lives for its whole TTL and no longer.
+func TestExpiresAtTheRequestedTime(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := t.Context()
+		c := NewMapCache[int]()
+		if err := c.SetWithTTL(ctx, "single", 1, time.Minute); err != nil {
+			t.Fatalf("SetWithTTL: %v", err)
+		}
+		if err := c.MultiSetWithTTL(ctx, map[string]int{"bulk": 1}, time.Minute); err != nil {
+			t.Fatalf("MultiSetWithTTL: %v", err)
+		}
+		keys := []string{"single", "bulk"}
+
+		time.Sleep(time.Minute)
+		if got, err := c.MultiGet(ctx, keys); err != nil || len(got) != 2 {
+			t.Fatalf("MultiGet after the TTL = (%v, %v), want both entries", got, err)
+		}
+		time.Sleep(time.Nanosecond)
+		if got, err := c.MultiGet(ctx, keys); err != nil || len(got) != 0 {
+			t.Fatalf("MultiGet past the TTL = (%v, %v), want nothing", got, err)
+		}
+	})
 }
 
 func TestConcurrentExpiredReads(t *testing.T) {
@@ -200,6 +226,7 @@ func TestDeleteExpiredKeepsRefreshedEntry(t *testing.T) {
 		t.Fatalf("SetWithTTL refresh: %v", err)
 	}
 	c.deleteExpired([]string{"k"})
+	c.deleteExpiredKey("k")
 
 	got, found, err := c.Get(ctx, "k")
 	if err != nil || !found || string(got) != "new" {

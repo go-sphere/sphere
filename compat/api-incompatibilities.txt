@@ -51,3 +51,10 @@
 # multierr is replaced by errors.Join, scripttask by tasktest.Fake.
 - package github.com/go-sphere/sphere/core/task/multierr: removed
 - package github.com/go-sphere/sphere/core/task/scripttask: removed
+
+# Async writes could leave the old value in the cache and make GetDel miss a
+# value that stayed readable. Drop the call and the last argument: writes are
+# always applied before they return, which was the default.
+- ./cache/memory.(*Cache[T]).SetAllowAsyncWrites: removed
+- ./cache/memory.(*Cache[[]byte]).SetAllowAsyncWrites: removed
+- ./cache/memory.NewMemoryCacheWithRistretto: changed from func[T any](*github.com/dgraph-io/ristretto/v2.Cache[string, T], bool, bool) *Cache[T] to func[T any](*github.com/dgraph-io/ristretto/v2.Cache[string, T], bool) *Cache[T]

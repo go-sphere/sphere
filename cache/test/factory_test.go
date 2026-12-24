@@ -24,6 +24,9 @@ import (
 type byteCacheFactory struct {
 	name string
 	new  func(tb testing.TB) cache.ByteCache
+	// noDelAll marks a driver that cannot tell its keys from others in the same
+	// store, so its DelAll must return cache.ErrNotSupported.
+	noDelAll bool
 }
 
 func statefulByteCacheFactories() []byteCacheFactory {
@@ -59,7 +62,8 @@ func statefulByteCacheFactories() []byteCacheFactory {
 			},
 		},
 		{
-			name: "redis",
+			name:     "redis",
+			noDelAll: true,
 			new: func(tb testing.TB) cache.ByteCache {
 				tb.Helper()
 				client := redistest.NewTestRedisClient(tb)

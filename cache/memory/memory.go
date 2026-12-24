@@ -4,7 +4,6 @@ import (
 	"context"
 	"slices"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/dgraph-io/ristretto/v2"
@@ -31,9 +30,8 @@ const (
 // NewMemoryCacheWithRistretto; the zero value is not usable. See the package
 // comment for ownership, dropped writes, GetDel sharding, and ErrClosed.
 type Cache[T any] struct {
-	calculateCost    bool
-	allowAsyncWrites atomic.Bool
-	cache            *ristretto.Cache[string, T]
+	calculateCost bool
+	cache         *ristretto.Cache[string, T]
 	// mutationShards serialize GetDel with writes and deletes of the same key,
 	// while allowing mutations of keys in other shards to proceed in parallel.
 	mutationShards [numGetDelShards]sync.Mutex
@@ -114,14 +112,12 @@ func NewMemoryCacheWithCost[T any](cost func(T) int64) *Cache[T] {
 // caller keeps ownership and must close the *ristretto.Cache itself. Close still
 // marks this wrapper as closed, so further calls on the wrapper return
 // cache.ErrClosed even though the injected cache stays usable by its owner.
-func NewMemoryCacheWithRistretto[T any](cache *ristretto.Cache[string, T], calculateCost, allowAsyncWrites bool) *Cache[T] {
-	c := &Cache[T]{
+func NewMemoryCacheWithRistretto[T any](cache *ristretto.Cache[string, T], calculateCost bool) *Cache[T] {
+	return &Cache[T]{
 		calculateCost: calculateCost,
 		cache:         cache,
 		owned:         false,
 	}
-	c.allowAsyncWrites.Store(allowAsyncWrites)
-	return c
 }
 
 // UpdateMaxCost updates the maximum total cost allowed for the cache.
@@ -140,23 +136,12 @@ func (m *Cache[T]) UpdateMaxCost(maxItem int64) {
 	}
 }
 
-// SetAllowAsyncWrites configures whether the cache should use asynchronous writes.
-// In memory.Cache asynchronous writes are disabled by default.
-// If asynchronous writes are enabled, the cache will not block the Set method
-// but it will not guarantee that the value is written to the cache immediately.
-// It is safe to call concurrently with Set/MultiSet.
-func (m *Cache[T]) SetAllowAsyncWrites(allow bool) {
-	m.allowAsyncWrites.Store(allow)
-}
-
-// Set stores val under key without expiration. Unless async writes are
-// enabled, it waits until ristretto has applied the write.
+// Set stores val under key without expiration. It waits until ristretto has
+// applied the write.
 //
-// A false return from ristretto's Set/SetWithTTL does not signal a hard
-// failure: under load the entry may be dropped when the internal setBuf is
-// full. Cache semantics allow such losses, so a dropped write is reported as
-// success (return nil) rather than a non-deterministic error that would push
-// callers into retry storms. A ristretto ttl of 0 means "never expire", which
+// Once the cache is full, ristretto may decline to keep a new key that is
+// requested less often than the ones it would evict. Cache semantics allow
+// that, so it is reported as success (return nil). A ristretto ttl of 0 means "never expire", which
 // matches the cache TTL contract; negative TTLs are rejected up front. After
 // Close, Set returns cache.ErrClosed.
 func (m *Cache[T]) Set(ctx context.Context, key string, val T) error {
@@ -175,15 +160,26 @@ func (m *Cache[T]) SetWithTTL(ctx context.Context, key string, val T, expiration
 	shard := fnv32(key) % numGetDelShards
 	m.mutationShards[shard].Lock()
 	defer m.mutationShards[shard].Unlock()
+	m.store(key, val, expiration)
+	m.cache.Wait()
+	return nil
+}
+
+// store hands one entry to ristretto, whose write buffer drops new keys when it
+// is full. It then waits for the buffer to drain and tries once more, so that a
+// batch larger than the buffer is not cut short. The caller holds the key's
+// shard and calls Wait once it has stored everything: a second write to a key
+// whose first one is still buffered would be discarded, leaving the old value.
+func (m *Cache[T]) store(key string, val T, expiration time.Duration) {
 	var cost int64 = 1
 	if m.calculateCost {
 		cost = 0
 	}
-	m.cache.SetWithTTL(key, cloneValue(val), cost, expiration)
-	if !m.allowAsyncWrites.Load() {
+	val = cloneValue(val)
+	if !m.cache.SetWithTTL(key, val, cost, expiration) {
 		m.cache.Wait()
+		m.cache.SetWithTTL(key, val, cost, expiration)
 	}
-	return nil
 }
 
 func (m *Cache[T]) MultiSet(ctx context.Context, valMap map[string]T) error {
@@ -206,15 +202,9 @@ func (m *Cache[T]) MultiSetWithTTL(ctx context.Context, valMap map[string]T, exp
 	shards := lockMapMutationShards(m.mutationShards[:], valMap, &shardBuf)
 	defer m.unlockMutationShards(shards)
 	for k, v := range valMap {
-		var cost int64 = 1
-		if m.calculateCost {
-			cost = 0
-		}
-		m.cache.SetWithTTL(k, cloneValue(v), cost, expiration)
+		m.store(k, v, expiration)
 	}
-	if !m.allowAsyncWrites.Load() {
-		m.cache.Wait()
-	}
+	m.cache.Wait()
 	return nil
 }
 

@@ -9,7 +9,7 @@ import (
 
 // ErrNotSupported is returned by optional operations that a given driver does
 // not implement. For example, NSCache.DelAll returns it when the wrapped
-// cache does not implement KeyLister.
+// cache does not implement KeyLister, and so does the redis driver's DelAll.
 var ErrNotSupported = errors.New("cache: operation not supported")
 
 // ErrInvalidTTL is returned by SetWithTTL/MultiSetWithTTL when the caller
@@ -20,9 +20,9 @@ var ErrInvalidTTL = errors.New("cache: negative TTL is invalid")
 
 // ErrClosed is returned by operations invoked after Close on drivers that
 // honor it (currently the ristretto-backed memory driver). Close may run
-// concurrently with any other method — a task group cancels its members
-// concurrently, so an in-flight request can still be writing while the cache is
-// torn down — and those drivers must report that as an error rather than
+// concurrently with any other method — a task group stops the members
+// of a stage concurrently, so an in-flight request can still be writing while
+// the cache is torn down — and those drivers must report that as an error rather than
 // deadlocking or panicking. redis and badgerdb surface their own
 // closed-connection error when the owned client or DB was closed. mcache and
 // nocache Close are no-ops.
@@ -84,7 +84,7 @@ type Core[S any] interface {
 // transaction size limit), but that is an implementation detail: badgerdb
 // splits a larger batch across several transactions, redis pipelines the
 // commands and cannot roll back the ones already sent, and the
-// ristretto-backed memory driver may drop an individual write under load with
+// ristretto-backed memory driver may decline to keep an individual entry, with
 // no way to undo the rest.
 type Bulk[S any] interface {
 	// MultiSet stores multiple key-value pairs in the cache without expiration.
@@ -114,11 +114,15 @@ type TTL[S any] interface {
 	MultiSetWithTTL(ctx context.Context, valMap map[string]S, expiration time.Duration) error
 }
 
-// Evictor clears the cache. DelAll's blast radius is driver-dependent:
-// redis FlushDB wipes the selected Redis database, memory/mcache clear the
-// whole process cache, NSCache deletes only its namespace.
+// Evictor clears the cache. DelAll removes every entry of the cache it is called
+// on: memory, mcache and badgerdb clear the whole instance, NSCache only its
+// namespace.
+//
+// A driver whose keys may share a store with other data must not delete that
+// data: redis cannot tell its own keys apart, so its DelAll returns
+// ErrNotSupported and deletes nothing. Wrap it in NSCache to make it clearable.
 type Evictor interface {
-	// DelAll removes keys according to the driver's blast-radius rules.
+	// DelAll removes every entry, or returns ErrNotSupported.
 	DelAll(ctx context.Context) error
 }
 

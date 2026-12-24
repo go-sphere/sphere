@@ -49,6 +49,24 @@ changelog" below points at the ones most likely to surprise an upgrade.
   of the captured ctx. A shared build has no deadline, so put a timeout on ctx if
   the work can hang.
 
+- `memory.Cache.SetAllowAsyncWrites` is removed, and
+  `memory.NewMemoryCacheWithRistretto` loses its `allowAsyncWrites` parameter:
+
+  | Before | After |
+  |---|---|
+  | `NewMemoryCacheWithRistretto(cache, calculateCost, false)` | `NewMemoryCacheWithRistretto(cache, calculateCost)` |
+
+  With async writes on, a second `Set` of a new key was discarded and the cache
+  kept the old value, and `GetDel` could miss a value that then stayed readable.
+  ristretto offers no way around either. Writes are always applied before they
+  return, as they were by default.
+
+- `cache/redis`: `DelAll` returns `cache.ErrNotSupported` and deletes nothing. It
+  ran `FLUSHDB`, so clearing a cache through the `Cache` interface also deleted
+  queues and any other data in the same Redis database. Wrap the cache in
+  `nscache`, whose `DelAll` clears one namespace, or call the new
+  `ByteCache.FlushDB` to clear the database.
+
 - `task.Group.Start` only starts and reports; `Group.Stop` is the only teardown.
 
   | | Before | After |
@@ -126,6 +144,9 @@ changelog" below points at the ones most likely to surprise an upgrade.
 
 ### Changed
 
+- `cache.WithSingleflight`: a load reads the cache once more before it runs the
+  builder, so a caller whose miss is outdated uses the value stored meanwhile. A
+  miss costs one more cache read.
 - `cache.GetEx`, `GetObjectEx` and `GetJsonEx` log a Warn entry
   (`cache: write-back failed`, with the key and the error) when storing a
   freshly built value fails. The caller still gets the value and a nil error.
@@ -198,6 +219,12 @@ changelog" below points at the ones most likely to surprise an upgrade.
 
 ### Fixed
 
+- `cache.GetJsonEx` and `GetObjectEx` with `WithSingleflight` give each caller of
+  a shared build its own decoded copy, as a cache hit does. They handed all of them
+  the same pointer, map or slice, so one caller's change reached the others.
+- `cache/memory`: `MultiSet` and `MultiSetWithTTL` store batches larger than
+  ristretto's write buffer completely. About a fifth of a 100,000-entry batch was
+  dropped without an error.
 - `storage/fileserver`: `RegisterFileDownloader` also answers HEAD. It
   used to register GET only, and httpx does not answer HEAD for a GET route, so
   a client that asks HEAD for the size before downloading (iOS's installer, for

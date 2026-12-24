@@ -60,6 +60,6 @@
 // quiescence. After shutdown, Broadcast and Subscribe return
 // [ErrPubSubClosed].
 //
-// Share a Redis client with cache only if you never call cache.DelAll
-// (FlushDB) on that database.
+// A Redis client can be shared with cache/redis as long as nothing calls that
+// cache's FlushDB, which also deletes the queues.
 package mq

@@ -126,7 +126,7 @@ func TestEscapeGlob(t *testing.T) {
 	}
 }
 
-func TestDelAllOnlyFlushesSelectedDatabase(t *testing.T) {
+func TestFlushDBOnlyClearsSelectedDatabase(t *testing.T) {
 	ctx := context.Background()
 	mini := miniredis.RunT(t)
 	db0 := redisv9.NewClient(&redisv9.Options{Addr: mini.Addr(), DB: 0})
@@ -144,11 +144,11 @@ func TestDelAllOnlyFlushesSelectedDatabase(t *testing.T) {
 		t.Fatalf("Set DB 1: %v", err)
 	}
 
-	if err := c.DelAll(ctx); err != nil {
-		t.Fatalf("DelAll: %v", err)
+	if err := c.FlushDB(ctx); err != nil {
+		t.Fatalf("FlushDB: %v", err)
 	}
 	if exists, err := c.Exists(ctx, "cache-key"); err != nil || exists {
-		t.Fatalf("DB 0 key after DelAll: exists=%v err=%v", exists, err)
+		t.Fatalf("DB 0 key after FlushDB: exists=%v err=%v", exists, err)
 	}
 	if got, err := db1.Get(ctx, "shared-key").Result(); err != nil || got != "must-survive" {
 		t.Fatalf("DB 1 key was modified: value=%q err=%v", got, err)

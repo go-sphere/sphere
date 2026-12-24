@@ -864,25 +864,24 @@ func TestGetExSingleflightClonesBytesAndChecksCanceledCtx(t *testing.T) {
 	t.Parallel()
 
 	t.Run("pre-canceled ctx skips builder", func(t *testing.T) {
-		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			cancel()
 
-		ctx, cancel := context.WithCancel(t.Context())
-		cancel()
-
-		c := mcache.NewByteCache()
-		defer func() { _ = c.Close() }()
-
-		called := false
-		val, found, err := cache.GetEx(ctx, c, "k-cancel", func(context.Context) ([]byte, error) {
-			called = true
-			return []byte("value"), nil
-		}, cache.WithSingleflight(&singleflight.Group{}))
-		if !errors.Is(err, context.Canceled) || found || val != nil {
-			t.Fatalf("GetEx(canceled) = (%q, %v, %v), want (nil, false, context.Canceled)", val, found, err)
-		}
-		if called {
-			t.Fatal("builder invoked for pre-canceled ctx")
-		}
+			called := false
+			val, found, err := cache.GetEx(ctx, mcache.NewByteCache(), "k-cancel", func(context.Context) ([]byte, error) {
+				called = true
+				return []byte("value"), nil
+			}, cache.WithSingleflight(&singleflight.Group{}))
+			if !errors.Is(err, context.Canceled) || found || val != nil {
+				t.Fatalf("GetEx(canceled) = (%q, %v, %v), want (nil, false, context.Canceled)", val, found, err)
+			}
+			// The builder would run on a goroutine of its own.
+			synctest.Wait()
+			if called {
+				t.Fatal("builder invoked for pre-canceled ctx")
+			}
+		})
 	})
 
 	t.Run("bytes returned to singleflight callers are isolated", func(t *testing.T) {

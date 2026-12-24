@@ -24,8 +24,9 @@
 //	}
 //	v, found, err := c.Get(ctx, "k")
 //
-// DelAll is FlushDB of the selected database, not FLUSHALL and not "this
-// wrapper's keys". Do not share that DB with mq keys if you call DelAll.
+// DelAll returns cache.ErrNotSupported, because the selected database may hold
+// other data such as mq keys. Wrap the cache in nscache to clear a namespace, or
+// call [ByteCache.FlushDB] to clear the whole database.
 // Keys uses SCAN with a glob-escaped MATCH prefix* of the selected DB.
 // Empty MultiGet/MultiDel short-circuit because Redis rejects 0-arg MGET/DEL.
 package redis

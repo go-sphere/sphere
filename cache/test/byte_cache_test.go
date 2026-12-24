@@ -103,6 +103,13 @@ func TestByteCacheCoreContract(t *testing.T) {
 			}); err != nil {
 				t.Fatalf("MultiSet before DelAll: %v", err)
 			}
+			if factory.noDelAll {
+				if err := c.DelAll(ctx); !errors.Is(err, cache.ErrNotSupported) {
+					t.Fatalf("DelAll = %v, want cache.ErrNotSupported", err)
+				}
+				assertCacheValue(t, c, "k5", "v5")
+				return
+			}
 			if err := c.DelAll(ctx); err != nil {
 				t.Fatalf("DelAll: %v", err)
 			}
@@ -149,6 +156,51 @@ func TestByteCacheTTLContract(t *testing.T) {
 	}
 }
 
+// TestByteCacheExpiredEntryIsGone checks every read against an entry that has
+// expired but that no other read has touched, since a driver may only reclaim it
+// then. GetDel matters most: it is how one-time tokens are consumed.
+func TestByteCacheExpiredEntryIsGone(t *testing.T) {
+	t.Parallel()
+
+	for _, factory := range statefulByteCacheFactories() {
+		t.Run(factory.name, func(t *testing.T) {
+			t.Parallel()
+
+			ctx := t.Context()
+			c := factory.new(t)
+
+			const ttl = 100 * time.Millisecond
+			for _, key := range []string{"get", "exists", "getdel", "multiget", "refreshed"} {
+				if err := c.SetWithTTL(ctx, key, []byte("old"), ttl); err != nil {
+					t.Fatalf("SetWithTTL %q: %v", key, err)
+				}
+			}
+			// Written last, so the others have expired once it has.
+			if err := c.SetWithTTL(ctx, "control", []byte("old"), ttl); err != nil {
+				t.Fatalf("SetWithTTL control: %v", err)
+			}
+			assertEventuallyNotFound(t, c, "control")
+
+			if v, found, err := c.Get(ctx, "get"); err != nil || found {
+				t.Errorf("Get = (%q, %v, %v), want a miss", v, found, err)
+			}
+			if found, err := c.Exists(ctx, "exists"); err != nil || found {
+				t.Errorf("Exists = (%v, %v), want false", found, err)
+			}
+			if v, found, err := c.GetDel(ctx, "getdel"); err != nil || found {
+				t.Errorf("GetDel = (%q, %v, %v), want a miss", v, found, err)
+			}
+			if got, err := c.MultiGet(ctx, []string{"multiget"}); err != nil || len(got) != 0 {
+				t.Errorf("MultiGet = (%q, %v), want nothing", got, err)
+			}
+			if err := c.Set(ctx, "refreshed", []byte("new")); err != nil {
+				t.Fatalf("Set refreshed: %v", err)
+			}
+			assertCacheValue(t, c, "refreshed", "new")
+		})
+	}
+}
+
 func TestByteCacheTTLZeroNeverExpires(t *testing.T) {
 	t.Parallel()
 
@@ -187,6 +239,7 @@ func TestByteCacheTTLZeroNeverExpires(t *testing.T) {
 				"ttl_control":  []byte("temp"),
 				"cleared_set":  []byte("old"),
 				"cleared_zero": []byte("old"),
+				"cleared_bulk": []byte("old"),
 			}, 250*time.Millisecond); err != nil {
 				t.Fatalf("seed TTL overwrite keys: %v", err)
 			}
@@ -196,9 +249,13 @@ func TestByteCacheTTLZeroNeverExpires(t *testing.T) {
 			if err := c.SetWithTTL(ctx, "cleared_zero", []byte("persisted_zero"), 0); err != nil {
 				t.Fatalf("SetWithTTL cleared_zero: %v", err)
 			}
+			if err := c.MultiSet(ctx, map[string][]byte{"cleared_bulk": []byte("persisted_bulk")}); err != nil {
+				t.Fatalf("MultiSet cleared_bulk: %v", err)
+			}
 			assertEventuallyNotFound(t, c, "ttl_control")
 			assertCacheValue(t, c, "cleared_set", "persisted_set")
 			assertCacheValue(t, c, "cleared_zero", "persisted_zero")
+			assertCacheValue(t, c, "cleared_bulk", "persisted_bulk")
 		})
 	}
 }

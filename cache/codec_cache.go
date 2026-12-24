@@ -11,8 +11,7 @@ import (
 var _ Cache[any] = (*CodecCache[any])(nil)
 
 // CodecCache adapts a ByteCache to a typed Cache[T] using the provided codec.
-// Close is a no-op; DelAll forwards to the inner ByteCache (redis FlushDB if
-// that is the backend). MultiGet omits undecodable entries without deleting
+// Close is a no-op; DelAll forwards to the inner ByteCache. MultiGet omits undecodable entries without deleting
 // them. Get returns a decode error wrapping ErrDecode without deleting; GetDel atomically
 // consumes the raw entry before decoding it and reports found=true with an
 // error wrapping ErrDecode when that entry is undecodable.
@@ -186,8 +185,8 @@ func (m *CodecCache[T]) MultiDel(ctx context.Context, keys []string) error {
 	return m.cache.MultiDel(ctx, keys)
 }
 
-// DelAll forwards to the underlying byte cache, so its blast radius is the
-// backend's (redis FlushDB, the whole process cache for memory/mcache).
+// DelAll forwards to the underlying byte cache, so it also clears entries that
+// other adapters stored there. Over redis it returns ErrNotSupported.
 func (m *CodecCache[T]) DelAll(ctx context.Context) error {
 	return m.cache.DelAll(ctx)
 }

@@ -20,10 +20,9 @@
 //
 // # Behavior
 //
-//   - Writes wait for ristretto's buffers (so a Get after Set sees the value)
-//     unless [Cache.SetAllowAsyncWrites] enables async writes.
-//   - Ristretto may drop a write under load or by admission policy; that is
-//     reported as success, as caches are allowed to lose entries.
+//   - Writes wait for ristretto's buffers, so a Get after Set sees the value.
+//   - Once the cache is full, ristretto's admission policy may decline a new
+//     key; that is reported as success, as caches are allowed to lose entries.
 //   - [NewMemoryCache] is bounded at 2^30 items, effectively unlimited; call
 //     [Cache.UpdateMaxCost] to bound it. [NewByteCache] is bounded at 1 GiB of
 //     value bytes.

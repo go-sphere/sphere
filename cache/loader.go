@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/go-sphere/confstore/codec"
@@ -73,8 +74,14 @@ func WithNeverExpire() Option {
 	}
 }
 
-// WithSingleflight enables singleflight to prevent duplicate concurrent cache loads for the same key.
-// This helps reduce redundant work when multiple goroutines request the same uncached data simultaneously.
+// WithSingleflight merges concurrent loads of the same key: one caller's builder
+// runs and the others wait for its result. The cache is read once more before
+// the builder runs, so a caller that saw a miss just before another load stored
+// the value uses that value instead of building it again.
+//
+// Callers that share a load get what a cache hit would have given them.
+// GetJsonEx and GetObjectEx decode a copy for each. GetEx hands every caller the
+// same value, except for []byte, so a pointer, map or slice must not be modified.
 //
 // A caller whose ctx ends while it waits returns ctx.Err() with found=false;
 // the shared build and its cache write keep running for the other callers,
@@ -123,8 +130,8 @@ func WithDynamicTTL[T any](calculator func(value T) (bool, time.Duration)) Optio
 	}
 }
 
-// Set writes value through c, applying TTL options. WithDynamicTTL sees the
-// original value, not encoded bytes.
+// Set writes value through c, applying TTL options. Without one, the entry
+// never expires. WithDynamicTTL sees the original value, not encoded bytes.
 func Set[T any](ctx context.Context, c ExpirableCache[T], key string, value T, options ...Option) error {
 	return setValueWithOptions(ctx, c, key, value, newOptions(options...))
 }
@@ -223,7 +230,13 @@ func GetJson[T any](ctx context.Context, c ExpirableByteCache, key string) (T, b
 type FetchCached[T any] = func(ctx context.Context) (obj T, err error)
 
 // GetEx returns a cached value, or calls builder on a miss and stores the
-// result. A builder error is returned with found=false and nothing is stored.
+// result. Without a TTL option the stored entry never expires.
+//
+// Deleting a key does not stop a load that is already running: a builder that
+// read the source before an update still stores the old value after the Del. Set
+// a TTL to bound how long such a value can live.
+//
+// A builder error is returned with found=false and nothing is stored.
 // A failed cache write after a successful builder is logged at Warn level and
 // otherwise ignored: GetEx still returns (obj, true, nil). A nil builder on a miss returns (zero, false, nil).
 //
@@ -239,6 +252,9 @@ func GetEx[T any](ctx context.Context, c ExpirableCache[T], key string, builder 
 		c.Get,
 		func(ctx context.Context, k string, v T, opts *loadOptions) error {
 			return setValueWithOptions(ctx, c, k, v, opts)
+		},
+		func(v T) func() T {
+			return func() T { return cloneLoadedValue(v) }
 		},
 		builder,
 		options...,
@@ -258,6 +274,22 @@ func GetObjectEx[T any](ctx context.Context, c ExpirableByteCache, d codec.Decod
 		func(ctx context.Context, k string, v T, opts *loadOptions) error {
 			return setObjectWithOptions[T](ctx, c, e, k, v, opts)
 		},
+		func(v T) func() T {
+			encode := sync.OnceValues(func() ([]byte, error) { return e.Marshal(v) })
+			return func() T {
+				// A value the codec cannot round-trip has no copy: the build
+				// still succeeded, so callers share the original.
+				data, err := encode()
+				if err != nil {
+					return v
+				}
+				var copied T
+				if err := d.Unmarshal(data, &copied); err != nil {
+					return v
+				}
+				return copied
+			}
+		},
 		builder,
 		options...,
 	)
@@ -268,11 +300,15 @@ func GetJsonEx[T any](ctx context.Context, c ExpirableByteCache, key string, bui
 	return GetObjectEx[T](ctx, c, codec.DecoderFunc(json.Unmarshal), codec.EncoderFunc(json.Marshal), key, builder, options...)
 }
 
+// load implements GetEx and GetObjectEx. copier returns a function that yields
+// an independent copy of its argument for each caller of a shared load; it may
+// be called concurrently.
 func load[T any](
 	ctx context.Context,
 	key string,
 	getter func(context.Context, string) (T, bool, error),
 	setter func(context.Context, string, T, *loadOptions) error,
+	copier func(T) func() T,
 	builder FetchCached[T],
 	options ...Option,
 ) (T, bool, error) {
@@ -297,7 +333,7 @@ func load[T any](
 		return zero, false, nil
 	}
 	if opts.singleflight != nil {
-		newObj, err := loadShared(ctx, opts.singleflight, key, setter, builder, opts)
+		newObj, err := loadShared(ctx, opts.singleflight, key, getter, setter, copier, builder, opts)
 		return newObj, err == nil, err
 	}
 	newObj, err := builder(ctx)
@@ -321,9 +357,15 @@ func writeBack[T any](ctx context.Context, key string, obj T, setter func(contex
 	}
 }
 
-// writeBackTimeout bounds the cache write of a shared build, which runs
+// sharedCacheTimeout bounds each cache call of a shared build, which runs
 // detached from every caller's context.
-const writeBackTimeout = 30 * time.Second
+const sharedCacheTimeout = 30 * time.Second
+
+// loaded is the result of a shared build.
+type loaded[T any] struct {
+	value T
+	copy  func() T
+}
 
 // loadShared runs builder at most once per key across concurrent callers of
 // group and stores its result. The shared build runs on its own goroutine;
@@ -334,7 +376,9 @@ func loadShared[T any](
 	ctx context.Context,
 	group *singleflight.Group,
 	key string,
+	getter func(context.Context, string) (T, bool, error),
 	setter func(context.Context, string, T, *loadOptions) error,
+	copier func(T) func() T,
 	builder FetchCached[T],
 	opts *loadOptions,
 ) (T, error) {
@@ -347,9 +391,9 @@ func loadShared[T any](
 	}
 	// The starter's deadline is dropped along with its cancellation: a build
 	// that outlasts it would otherwise reach the waiters and still never be
-	// stored. The write gets a bound of its own instead, so a backend that
-	// never answers cannot keep the flight, and every later call for the key,
-	// waiting forever.
+	// stored. The cache calls get a bound of their own instead, so a backend
+	// that never answers cannot keep the flight, and every later call for the
+	// key, waiting forever.
 	shared := context.WithoutCancel(ctx)
 	ch := group.DoChan(key, func() (val any, err error) {
 		// DoChan re-panics on a fresh goroutine, which no caller can recover,
@@ -359,13 +403,21 @@ func loadShared[T any](
 				err = &builderPanic{value: r}
 			}
 		}()
-		nObj, err := builder(shared)
-		if err == nil {
-			writeCtx, cancel := context.WithTimeout(shared, writeBackTimeout)
-			defer cancel()
-			writeBack(writeCtx, key, nObj, setter, opts)
+		// The caller that starts this flight may have read the cache just before
+		// the previous flight's write, which has finished by now. An error here
+		// is no reason to fail: the build can still answer the callers.
+		readCtx, cancelRead := context.WithTimeout(shared, sharedCacheTimeout)
+		obj, found, gErr := getter(readCtx, key)
+		cancelRead()
+		if gErr != nil || !found {
+			if obj, err = builder(shared); err != nil {
+				return nil, err
+			}
+			writeCtx, cancelWrite := context.WithTimeout(shared, sharedCacheTimeout)
+			defer cancelWrite()
+			writeBack(writeCtx, key, obj, setter, opts)
 		}
-		return nObj, err
+		return &loaded[T]{value: obj, copy: copier(obj)}, nil
 	})
 	select {
 	case res := <-ch:
@@ -375,16 +427,14 @@ func loadShared[T any](
 		if res.Err != nil {
 			return zero, res.Err
 		}
-		// Preserve nil interface values (e.g. a nil error returned by builder),
-		// while still rejecting a non-nil value from a mismatched type.
-		if res.Val == nil {
-			return zero, nil
-		}
-		obj, ok := res.Val.(T)
+		obj, ok := res.Val.(*loaded[T])
 		if !ok {
-			panic(fmt.Sprintf("cache: singleflight value type mismatch: got %T, want %T", res.Val, zero))
+			panic(fmt.Sprintf("cache: singleflight value type mismatch: got %T, want %T", res.Val, obj))
 		}
-		return cloneLoadedValue(obj), nil
+		if res.Shared {
+			return obj.copy(), nil
+		}
+		return obj.value, nil
 	case <-ctx.Done():
 		return zero, ctx.Err()
 	}

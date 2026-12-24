@@ -30,6 +30,32 @@ cache write that follows a successful build. They now log it at Warn level as
 unchanged: the built value, `found=true` and a nil error. A cache whose writes
 keep failing now produces one Warn entry per rebuilt key.
 
+### `redis.ByteCache.DelAll` no longer clears the database
+
+Contract test: `TestByteCacheCoreContract` (`cache/test`), `TestFlushDBOnlyClearsSelectedDatabase` (`cache/redis`).
+
+It returns `cache.ErrNotSupported` and deletes nothing; it used to run `FLUSHDB`,
+which also deletes queues and other data in the same database. This applies to a
+`cache.CodecCache` over redis too. `nscache.NSCache.DelAll` over redis is
+unchanged. Call `FlushDB` to clear the database.
+
+### Shared read-through builds
+
+Contract test: `TestGetJsonExSharedBuildReturnsCopies`, `TestGetExSingleflightUsesValueStoredMeanwhile`, `TestGetExSingleflightBoundsCacheCalls` (`cache`).
+
+With `cache.WithSingleflight`, the cache is read a second time before the builder
+runs, and a value found there is returned without building. Callers that share a
+build through `GetJsonEx` or `GetObjectEx` each get a copy that went through the
+codec, so fields it does not encode are zero, as they are on a cache hit; they
+used to share the builder's value. `GetEx` still shares it, except for `[]byte`.
+
+### `memory` stores large batches completely
+
+Contract test: `TestMultiSetLargerThanWriteBuffer` (`cache/memory`).
+
+`MultiSet` with more entries than ristretto's write buffer holds (32768) used to
+drop some of them silently.
+
 ### Access and recovery logs carry `route` and the request context
 
 Contract test: `TestLogRouteAttr`, `TestLogUsesContextLogger` (`server/middleware/logger`).

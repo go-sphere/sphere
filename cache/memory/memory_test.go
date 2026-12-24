@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -30,7 +31,7 @@ func TestCloseOwnership(t *testing.T) {
 		}
 		t.Cleanup(inner.Close)
 
-		c := NewMemoryCacheWithRistretto(inner, false, false)
+		c := NewMemoryCacheWithRistretto(inner, false)
 		if err := c.Set(ctx, "k", []byte("v")); err != nil {
 			t.Fatalf("Set: %v", err)
 		}
@@ -121,84 +122,114 @@ func TestCloseIsIdempotent(t *testing.T) {
 	}
 }
 
-// TestSetAllowAsyncWritesConcurrent guards allowAsyncWrites against being
-// turned back into a plain field: Set reads it on every call while
-// SetAllowAsyncWrites writes it. The failure is a data race, so this only
-// reports under -race (see the verify target).
-func TestSetAllowAsyncWritesConcurrent(t *testing.T) {
-	ctx := context.Background()
-	c := NewByteCache()
+// TestMultiSetLargerThanWriteBuffer pins that a batch that overflows
+// ristretto's write buffer (32768 entries) is stored completely.
+func TestMultiSetLargerThanWriteBuffer(t *testing.T) {
+	c := NewMemoryCache[int]()
 	t.Cleanup(func() { _ = c.Close() })
 
-	const iterations = 2000
-
-	var wg sync.WaitGroup
-	errCh := make(chan error, 1)
-
-	wg.Go(func() {
-		for range iterations {
-			if err := c.Set(ctx, "k", []byte("v")); err != nil {
-				errCh <- err
-				return
-			}
-		}
-	})
-	wg.Go(func() {
-		for i := range iterations {
-			c.SetAllowAsyncWrites(i%2 == 0)
-		}
-	})
-
-	wg.Wait()
-	close(errCh)
-	for err := range errCh {
-		t.Fatalf("concurrent Set: %v", err)
+	const n = 100_000
+	values := make(map[string]int, n)
+	for i := range n {
+		values[fmt.Sprintf("k%d", i)] = i
+	}
+	if err := c.MultiSet(t.Context(), values); err != nil {
+		t.Fatalf("MultiSet: %v", err)
+	}
+	if got := countPresent(t, c, n); got != n {
+		t.Fatalf("present after MultiSet of %d entries = %d", n, got)
 	}
 }
 
-func TestGetDelIsAtomicWithSet(t *testing.T) {
-	ctx := context.Background()
-	c := NewMemoryCache[string]()
+// TestGetDelIsAtomicWithWrites pins that GetDel never deletes a value written
+// after the one it returned.
+func TestGetDelIsAtomicWithWrites(t *testing.T) {
+	ctx := t.Context()
+	for _, tc := range []struct {
+		name  string
+		write func(c *Cache[string]) error
+	}{
+		{"Set", func(c *Cache[string]) error { return c.Set(ctx, "k", "new") }},
+		{"MultiSet", func(c *Cache[string]) error { return c.MultiSet(ctx, map[string]string{"k": "new"}) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := NewMemoryCache[string]()
+			t.Cleanup(func() { _ = c.Close() })
+
+			for i := range 20_000 {
+				if err := c.Set(ctx, "k", "old"); err != nil {
+					t.Fatalf("seed attempt %d: %v", i, err)
+				}
+				start := make(chan struct{})
+				var wg sync.WaitGroup
+				var got string
+				var found bool
+				wg.Go(func() {
+					<-start
+					if err := tc.write(c); err != nil {
+						t.Errorf("write attempt %d: %v", i, err)
+					}
+				})
+				wg.Go(func() {
+					<-start
+					var err error
+					if got, found, err = c.GetDel(ctx, "k"); err != nil {
+						t.Errorf("GetDel attempt %d: %v", i, err)
+					}
+				})
+				close(start)
+				wg.Wait()
+
+				exists, err := c.Exists(ctx, "k")
+				if err != nil {
+					t.Fatalf("Exists attempt %d: %v", i, err)
+				}
+				if found && got == "old" && !exists {
+					t.Fatalf("attempt %d: GetDel returned the old value and deleted the new one", i)
+				}
+				if err := c.Del(ctx, "k"); err != nil {
+					t.Fatalf("Del attempt %d: %v", i, err)
+				}
+			}
+		})
+	}
+}
+
+// TestOverlappingBatchesDoNotDeadlock runs batches that lock many of the same
+// shards. They must take them in one order.
+func TestOverlappingBatchesDoNotDeadlock(t *testing.T) {
+	ctx := t.Context()
+	c := NewMemoryCache[int]()
 	t.Cleanup(func() { _ = c.Close() })
 
-	const attempts = 20_000
-	for i := range attempts {
-		if err := c.Set(ctx, "k", "old"); err != nil {
-			t.Fatalf("seed attempt %d: %v", i, err)
-		}
+	values := make(map[string]int)
+	var keys []string
+	for i := range 64 {
+		key := fmt.Sprintf("k%d", i)
+		values[key] = i
+		keys = append(keys, key)
+	}
+	reversed := slices.Clone(keys)
+	slices.Reverse(reversed)
 
-		start := make(chan struct{})
-		var wg sync.WaitGroup
-		var got string
-		var found bool
-		wg.Go(func() {
-			<-start
-			if err := c.Set(ctx, "k", "new"); err != nil {
-				t.Errorf("Set attempt %d: %v", i, err)
-			}
-		})
-		wg.Go(func() {
-			<-start
-			var err error
-			got, found, err = c.GetDel(ctx, "k")
-			if err != nil {
-				t.Errorf("GetDel attempt %d: %v", i, err)
-			}
-		})
-		close(start)
-		wg.Wait()
-
-		final, exists, err := c.Get(ctx, "k")
-		if err != nil {
-			t.Fatalf("Get attempt %d: %v", i, err)
-		}
-		if found && got == "old" && !exists {
-			t.Fatalf("non-linearizable result at attempt %d: GetDel returned old value and deleted concurrent Set", i)
-		}
-		if err := c.Del(ctx, "k"); err != nil {
-			t.Fatalf("cleanup attempt %d (final=%q): %v", i, final, err)
+	var wg sync.WaitGroup
+	for range 4 {
+		for _, op := range []func() error{
+			func() error { return c.MultiSet(ctx, values) },
+			func() error { return c.MultiDel(ctx, keys) },
+			func() error { return c.MultiDel(ctx, reversed) },
+		} {
+			wg.Go(func() {
+				for range 500 {
+					if err := op(); err != nil {
+						t.Errorf("batch: %v", err)
+						return
+					}
+				}
+			})
 		}
 	}
+	wg.Wait()
 }
 
 // TestUpdateMaxCostCapacity pins that MaxCost counts what the constructors
@@ -232,6 +263,24 @@ func TestUpdateMaxCostCapacity(t *testing.T) {
 		}
 		if n := countPresent(t, c, 10); n != 10 {
 			t.Fatalf("present after 10x100B sets with UpdateMaxCost(1000) = %d, want 10", n)
+		}
+
+		// 90 more of the same size, one by one and in a batch, must not raise
+		// the total above 1000 bytes.
+		more := make(map[string][]byte)
+		for i := range 90 {
+			key, value := fmt.Sprintf("k%d", i+10), make([]byte, 100)
+			if i%2 == 0 {
+				more[key] = value
+			} else if err := c.Set(ctx, key, value); err != nil {
+				t.Fatalf("Set: %v", err)
+			}
+		}
+		if err := c.MultiSet(ctx, more); err != nil {
+			t.Fatalf("MultiSet: %v", err)
+		}
+		if n := countPresent(t, c, 100); n > 10 {
+			t.Fatalf("present after 100x100B sets with UpdateMaxCost(1000) = %d, want at most 10", n)
 		}
 	})
 }

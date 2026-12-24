@@ -154,9 +154,17 @@ func (c *ByteCache) MultiDel(ctx context.Context, keys []string) error {
 	return c.client.Del(ctx, keys...).Err()
 }
 
-// DelAll runs FlushDB on the selected database. It is not FLUSHALL and does
-// not limit itself to keys written through this wrapper.
+// DelAll returns cache.ErrNotSupported and deletes nothing: this cache cannot
+// tell its keys from others in the same Redis database. Wrap it in
+// nscache.NSCache, whose DelAll deletes one namespace, or call FlushDB.
 func (c *ByteCache) DelAll(ctx context.Context) error {
+	return cache.ErrNotSupported
+}
+
+// FlushDB deletes every key in the selected Redis database, including those
+// that other components such as an mq driver stored there. It does not touch
+// other databases (it is not FLUSHALL).
+func (c *ByteCache) FlushDB(ctx context.Context) error {
 	return c.client.FlushDB(ctx).Err()
 }
 
