@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/iotest"
 
 	"github.com/go-sphere/httpx"
 	"github.com/go-sphere/httpx/stdx"
@@ -91,6 +93,9 @@ func TestFileServerUploadAndDownloadOverHTTP(t *testing.T) {
 	}
 	if putResult.Data.Key != key {
 		t.Fatalf("upload response key = %q, want %q", putResult.Data.Key, key)
+	}
+	if putResult.Data.URL != downloadURL {
+		t.Fatalf("upload response url = %q, want %q", putResult.Data.URL, downloadURL)
 	}
 
 	getResp, err := server.Client().Get(downloadURL)
@@ -280,10 +285,15 @@ func TestFileServerDownloadUnknownSize(t *testing.T) {
 		t.Fatal(err)
 	}
 	adapter.RegisterFileDownloader(engine.Group("/files"))
-	rec := httptest.NewRecorder()
-	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/files/a.txt", nil))
-	if rec.Code != http.StatusOK || rec.Body.String() != "payload" {
-		t.Fatalf("download = %d %q, want 200 payload", rec.Code, rec.Body.String())
+	// A range cannot be resolved without a size, so it is ignored.
+	for _, rangeHeader := range []string{"", "bytes=0-2"} {
+		req := httptest.NewRequest(http.MethodGet, "/files/a.txt", nil)
+		req.Header.Set("Range", rangeHeader)
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK || rec.Body.String() != "payload" {
+			t.Fatalf("download with Range %q = %d %q, want 200 payload", rangeHeader, rec.Code, rec.Body.String())
+		}
 	}
 }
 
@@ -506,5 +516,87 @@ func TestFileServerOversizeCleanupUsesUncanceledContext(t *testing.T) {
 	}
 	if store.deleteCtxErr != nil {
 		t.Fatalf("DeleteFile ctx.Err() = %v, want nil (WithoutCancel)", store.deleteCtxErr)
+	}
+}
+
+type failingUploadStorage struct {
+	storage.Storage
+	err error
+}
+
+// UploadFile fails after reading the whole body, as a failed flush does.
+func (s failingUploadStorage) UploadFile(_ context.Context, file io.Reader, _ string) (string, error) {
+	_, err := io.Copy(io.Discard, file)
+	return "", errors.Join(err, s.err)
+}
+
+// TestFileServerUploadFailureStatus pins who is blamed for an upload that is
+// not stored: 400 when the request is at fault, 500 when the store is.
+func TestFileServerUploadFailureStatus(t *testing.T) {
+	localStore, err := local.NewClient(local.Config{RootDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	broken := iotest.ErrReader(io.ErrUnexpectedEOF)
+	tests := []struct {
+		name     string
+		store    storage.Storage
+		fileName string
+		body     io.Reader
+		status   int
+	}{
+		{"body breaks off", localStore, "a.txt", io.MultiReader(strings.NewReader("part"), broken), http.StatusBadRequest},
+		{"body breaks off on another driver", newInMemoryStorage(t), "a.txt", io.MultiReader(strings.NewReader("part"), broken), http.StatusBadRequest},
+		{"name reserved by the store", localStore, ".sphere-tmp-a", strings.NewReader("x"), http.StatusBadRequest},
+		{"name too long for the store", localStore, strings.Repeat("a", 300), strings.NewReader("x"), http.StatusBadRequest},
+		{"store fails", failingUploadStorage{localStore, errors.New("disk full")}, "a.txt", strings.NewReader("x"), http.StatusInternalServerError},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			engine, handler := newEngine(t)
+			tokens := memory.NewByteCache()
+			t.Cleanup(func() { _ = tokens.Close() })
+			adapter, err := fileserver.NewCDNAdapter(fileserver.Config{
+				PutBase:      "http://localhost/upload",
+				GetBase:      "http://localhost/files",
+				UploadNaming: storage.UploadNamingStrategyOriginal,
+			}, tokens, tt.store)
+			if err != nil {
+				t.Fatal(err)
+			}
+			adapter.RegisterFileUploader(engine.Group("/upload"))
+			auth, err := adapter.GenerateUploadAuth(t.Context(), storage.UploadAuthRequest{FileName: tt.fileName})
+			if err != nil {
+				t.Fatal(err)
+			}
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, httptest.NewRequest(http.MethodPut, auth.Authorization.Value, tt.body))
+			if rec.Code != tt.status {
+				t.Errorf("status = %d %s, want %d", rec.Code, rec.Body, tt.status)
+			}
+		})
+	}
+	if keys, _, err := localStore.ListFiles(t.Context(), "", "", 0); err != nil || len(keys) != 0 {
+		t.Errorf("stored keys after failed uploads = %v, %v; want none", keys, err)
+	}
+}
+
+// TestFileServerDownloadInvalidKey pins that a key no store accepts is the
+// client's error, not a 500.
+func TestFileServerDownloadInvalidKey(t *testing.T) {
+	engine, handler := newEngine(t)
+	tokens := memory.NewByteCache()
+	t.Cleanup(func() { _ = tokens.Close() })
+	adapter, err := fileserver.NewCDNAdapter(fileserver.Config{
+		PutBase: "http://localhost/upload", GetBase: "http://localhost/files",
+	}, tokens, newInMemoryStorage(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	adapter.RegisterFileDownloader(engine.Group("/files"))
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/files/%2e%2e/secret", nil))
+	if rec.Code != http.StatusBadRequest {
+		t.Errorf("status = %d %s, want 400", rec.Code, rec.Body)
 	}
 }

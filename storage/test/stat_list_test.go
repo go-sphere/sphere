@@ -150,6 +150,24 @@ func testFileListerContract(t *testing.T, store storage.Storage) {
 		}
 	})
 
+	// "-" sorts before "/", so a directory walk visits these the other way round
+	// and a cursor taken from it would skip a key.
+	t.Run("a directory and its sibling page in key order", func(t *testing.T) {
+		for _, key := range []string{"walk/a/x.txt", "walk/a-b.txt"} {
+			putFile(t, ctx, store, key, "x")
+			t.Cleanup(func() { _ = store.DeleteFile(ctx, key) })
+		}
+		page1, next, err := lister.ListFiles(ctx, "walk/", "", 1)
+		if err != nil {
+			t.Fatalf("ListFiles() page1 error = %v", err)
+		}
+		page2, _, err := lister.ListFiles(ctx, "walk/", next, 1)
+		if err != nil {
+			t.Fatalf("ListFiles() page2 error = %v", err)
+		}
+		assertKeys(t, append(page1, page2...), []string{"walk/a-b.txt", "walk/a/x.txt"})
+	})
+
 	t.Run("empty prefix lists everything", func(t *testing.T) {
 		keys, _, err := lister.ListFiles(ctx, "", "", 100)
 		if err != nil {

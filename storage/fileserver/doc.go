@@ -41,10 +41,13 @@
 //
 // # Behavior
 //
-//   - PutBase and GetBase are required; GetBase must be an absolute http(s)
-//     URL. KeyTTL of 0 becomes 5 minutes and is also the ceiling for
+//   - PutBase and GetBase are required and must be absolute http(s) URLs.
+//     KeyTTL of 0 becomes 5 minutes and is also the ceiling for
 //     UploadAuthRequest.TTL.
 //   - A token is spent on its first PUT, even if storing the body fails.
+//   - Only uploads need a token. Downloads are public: whoever knows a key can
+//     read the object, so the random names of the default UploadNaming are what
+//     keeps files from being guessed.
 //   - Downloads answer GET and HEAD; HEAD returns the headers, Content-Length
 //     included, without reading the object.
 //   - Byte ranges (206/416) work when the store's reader can seek, as those of

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/go-sphere/httpx/httpxmock"
@@ -128,6 +129,15 @@ func TestNewCDNAdapter_ValidateDependencies(t *testing.T) {
 			t.Fatal("expected error, got nil")
 		}
 	})
+
+	for _, base := range []string{"/files", "files", "ftp://example.com", "://bad", "https://example.com/up?a=b"} {
+		t.Run("invalid put base "+base, func(t *testing.T) {
+			_, err := NewCDNAdapter(Config{PutBase: base, GetBase: "https://example.com"}, newCache(t), noopStorage{})
+			if err == nil {
+				t.Fatal("expected error, got nil")
+			}
+		})
+	}
 
 	t.Run("owned cache closed on error", func(t *testing.T) {
 		c := memory.NewByteCache()
@@ -309,6 +319,42 @@ func TestGenerateUploadAuth_UsesSeparatedPutAndGetBase(t *testing.T) {
 	}
 }
 
+// TestGenerateUploadAuth_TokenTTL pins that a token lives for Config.KeyTTL and
+// that a request may shorten that but not extend it.
+func TestGenerateUploadAuth_TokenTTL(t *testing.T) {
+	for _, tc := range []struct{ request, want time.Duration }{
+		{0, time.Minute},
+		{10 * time.Second, 10 * time.Second},
+		{time.Hour, time.Minute},
+	} {
+		t.Run(tc.request.String(), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				c := mcache.NewByteCache()
+				defer func() { _ = c.Close() }()
+				server, err := NewCDNAdapter(Config{
+					PutBase: "https://example.com",
+					GetBase: "https://example.com",
+					KeyTTL:  time.Minute,
+				}, c, noopStorage{}, WithCreateFileKey(func(context.Context) (string, error) { return "token", nil }))
+				if err != nil {
+					t.Fatalf("NewCDNAdapter: %v", err)
+				}
+				if _, err := server.GenerateUploadAuth(t.Context(), storage.UploadAuthRequest{FileName: "a.png", TTL: tc.request}); err != nil {
+					t.Fatalf("GenerateUploadAuth: %v", err)
+				}
+				time.Sleep(tc.want - time.Second)
+				if ok, err := server.cache.Exists(t.Context(), "token"); err != nil || !ok {
+					t.Errorf("token before %v = %v, %v; want it valid", tc.want, ok, err)
+				}
+				time.Sleep(2 * time.Second)
+				if ok, err := server.cache.Exists(t.Context(), "token"); err != nil || ok {
+					t.Errorf("token after %v = %v, %v; want it expired", tc.want, ok, err)
+				}
+			})
+		})
+	}
+}
+
 func TestNormalizeWildcardParam(t *testing.T) {
 	cases := []struct {
 		name string
@@ -391,24 +437,6 @@ func TestGenerateUploadAuth_RejectsInvalidCustomTokens(t *testing.T) {
 			t.Fatalf("Keys after rejected token %q = %v (err=%v), want empty", badToken, keys, err)
 		}
 		_ = c.Close()
-	}
-
-	c := mcache.NewByteCache()
-	defer func() { _ = c.Close() }()
-	badPutServer, err := NewCDNAdapter(
-		Config{PutBase: "://bad-put-base", GetBase: "https://cdn.example.com"},
-		c,
-		noopStorage{},
-		WithCreateFileKey(func(context.Context) (string, error) { return "valid-token", nil }),
-	)
-	if err != nil {
-		t.Fatalf("NewCDNAdapter(bad PutBase): %v", err)
-	}
-	if _, err := badPutServer.GenerateUploadAuth(context.Background(), storage.UploadAuthRequest{FileName: "a.png"}); err == nil {
-		t.Fatal("GenerateUploadAuth with invalid PutBase succeeded, want error")
-	}
-	if keys, err := c.Keys(context.Background(), ""); err != nil || len(keys) != 0 {
-		t.Fatalf("Keys after failed PutBase JoinPath = %v (err=%v), want empty", keys, err)
 	}
 }
 

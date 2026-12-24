@@ -26,7 +26,8 @@
 //	return boot.NewApplication(web, apiServer), nil
 //
 // API handlers then call files.GenerateUploadAuth to hand clients a one-time
-// PUT URL, and files.GenerateURL to build download URLs. Web.Stop stops the
+// PUT URL, and files.GenerateURL to build download URLs. Downloads need no
+// token: whoever knows the URL can read the file. Web.Stop stops the
 // engine and closes the token cache NewLocalFileService created. The service
 // does not configure CORS; add it to the engine yourself when browsers upload
 // directly.

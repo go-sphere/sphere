@@ -56,6 +56,20 @@ Contract test: `TestMultiSetLargerThanWriteBuffer` (`cache/memory`).
 `MultiSet` with more entries than ristretto's write buffer holds (32768) used to
 drop some of them silently.
 
+### File server uploads: request errors are 400, and `PutBase` is validated
+
+Contract test: `TestFileServerUploadFailureStatus` (`storage/test`), `TestClient_OverlongNameCannotBeWritten` (`storage/local`), `TestNewCDNAdapter_ValidateDependencies` (`storage/fileserver`).
+
+An upload whose body breaks off, or whose key the store refuses with
+`storageerr.ErrFileNameInvalid`, answers 400; it used to answer 500. Alerts on
+5xx no longer fire when a client loses its connection. `storage/local` reports a
+name longer than the filesystem allows as `ErrFileNameInvalid` when writing; it
+used to return the raw I/O error.
+
+`fileserver.NewCDNAdapter` rejects a `PutBase` that is not an absolute http(s)
+URL without query and fragment. A relative one, such as `/files`, used to give
+upload URLs without a host; use the full URL.
+
 ### Access and recovery logs carry `route` and the request context
 
 Contract test: `TestLogRouteAttr`, `TestLogUsesContextLogger` (`server/middleware/logger`).

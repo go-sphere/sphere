@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"mime"
 	"net/http"
@@ -27,8 +28,8 @@ import (
 // KeyTTL of 0 becomes 5 minutes and is also the ceiling for
 // UploadAuthRequest.TTL.
 type Config struct {
-	// PutBase is the absolute URL where RegisterFileUploader's router is
-	// mounted; upload URLs are PutBase joined with a one-time token.
+	// PutBase is the absolute http(s) URL where RegisterFileUploader's router
+	// is mounted; upload URLs are PutBase joined with a one-time token.
 	PutBase string `json:"put_base" yaml:"put_base"`
 	// GetBase is the absolute http(s) public base URL where
 	// RegisterFileDownloader's router is mounted; GenerateURL joins keys onto it.
@@ -77,7 +78,8 @@ const uploadTokenNamespace = "sphere-upload-token"
 
 // NewCDNAdapter constructs a FileServer that wraps store with one-time PUT
 // tokens stored in cache under the "sphere-upload-token:" key prefix. PutBase, GetBase, cache, and store are required;
-// a missing one, or a GetBase that is not an absolute http(s) URL, is an error. A non-positive KeyTTL becomes
+// a missing one, or a base that is not an absolute http(s) URL without query
+// and fragment, is an error. A non-positive KeyTTL becomes
 // 5 minutes. The cache stays owned by the caller unless WithOwnedCache is
 // given (including closing an owned cache if construction fails). It is not a CDN or S3 driver; the name is historical.
 func NewCDNAdapter(conf Config, cache cache.ByteCache, store storage.Storage, options ...Option) (*FileServer, error) {
@@ -102,12 +104,16 @@ func NewCDNAdapter(conf Config, cache cache.ByteCache, store storage.Storage, op
 	if conf.GetBase == "" {
 		return closeOwned(errors.New("get_base is required"))
 	}
+	// PutBase follows the rules of GetBase; only the check is needed here.
+	if _, err := urlhandler.NewHandler(conf.PutBase); err != nil {
+		return closeOwned(fmt.Errorf("put_base: %w", err))
+	}
 	if conf.KeyTTL <= 0 {
 		conf.KeyTTL = defaultKeyTTL
 	}
 	handler, err := urlhandler.NewHandler(conf.GetBase)
 	if err != nil {
-		return closeOwned(err)
+		return closeOwned(fmt.Errorf("get_base: %w", err))
 	}
 	return &FileServer{
 		opts:     opts,
@@ -254,6 +260,10 @@ func (a *FileServer) GenerateUploadAuth(ctx context.Context, req storage.UploadA
 // Responses carry X-Content-Type-Options: nosniff and, unless WithInlineDownload is set, Content-Disposition:
 // attachment; with WithCacheControl they also carry Cache-Control. A missing
 // object answers 404 and an invalid key 400.
+//
+// Downloads are public: whoever knows a key can read the object. To restrict
+// them, put authentication middleware on route or serve the bytes from a
+// handler of your own through DownloadFile.
 func (a *FileServer) RegisterFileDownloader(route httpx.Router) {
 	cacheControl := a.opts.downloadCacheControl
 	inlineDownload := a.opts.inlineDownload
@@ -331,8 +341,10 @@ func contentDisposition(key string) string {
 // RegisterFileUploader registers PUT /:key on route, where key is a token
 // issued by GenerateUploadAuth. Mount route at the path of Config.PutBase.
 // The token is consumed on first use, even if the upload then fails; an
-// unknown or expired token answers 400. A body over WithMaxUploadSize answers
-// 413 (see that option for when the token survives). On success the raw
+// unknown or expired token answers 400, and so do a body that breaks off
+// before its end and a key the store refuses (storageerr.ErrFileNameInvalid).
+// A body over WithMaxUploadSize answers 413 (see that option for when the
+// token survives). Any other failure to store it is a 500. On success the raw
 // request body is stored under the authorized key and the response is a
 // httpz.DataResponse[UploadResult] JSON envelope.
 func (a *FileServer) RegisterFileUploader(route httpx.Router) {
@@ -369,10 +381,11 @@ func (a *FileServer) RegisterFileUploader(route httpx.Router) {
 		if !found {
 			return httpx.NewBadRequestError("key expires or not found")
 		}
-		var reader io.Reader = body
+		source := &uploadBody{r: body}
+		var reader io.Reader = source
 		var limited *limitedBody
 		if limit > 0 {
-			limited = &limitedBody{r: body, remaining: limit}
+			limited = &limitedBody{r: source, remaining: limit}
 			reader = limited
 		}
 		uploadKey, err := a.UploadFile(ctx.Context(), reader, string(filename))
@@ -389,6 +402,10 @@ func (a *FileServer) RegisterFileUploader(route httpx.Router) {
 			if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
 				return uploadTooLargeError()
 			}
+			// A client that disconnects mid-upload is not a server failure.
+			if source.err != nil || errors.Is(err, storageerr.ErrFileNameInvalid) {
+				return httpx.BadRequestError(err)
+			}
 			return httpx.InternalServerError(err)
 		}
 		return defaultUploadSuccessWithData(ctx, uploadKey, a.GenerateURL(uploadKey))
@@ -399,6 +416,21 @@ var errUploadTooLarge = errors.New("fileserver: upload exceeds maximum size")
 
 func uploadTooLargeError() error {
 	return httpx.WithStatus(http.StatusRequestEntityTooLarge, errUploadTooLarge, "upload exceeds maximum size")
+}
+
+// uploadBody records why reading the request body failed. A store reports that
+// failure as its own upload error, where it looks like a failure to write.
+type uploadBody struct {
+	r   io.Reader
+	err error
+}
+
+func (b *uploadBody) Read(p []byte) (int, error) {
+	n, err := b.r.Read(p)
+	if err != nil && !errors.Is(err, io.EOF) {
+		b.err = err
+	}
+	return n, err
 }
 
 // limitedBody passes through at most remaining bytes and fails with

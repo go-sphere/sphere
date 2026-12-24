@@ -31,6 +31,31 @@ func TestClient_OverlongNameIsMissing(t *testing.T) {
 	}
 }
 
+// TestClient_OverlongNameCannotBeWritten pins the write side of the above: such
+// a key is invalid as a destination, whether its directory or its base name is
+// the part that is too long.
+func TestClient_OverlongNameCannotBeWritten(t *testing.T) {
+	client, err := NewClient(Config{RootDir: t.TempDir()})
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	if _, err := client.UploadFile(t.Context(), strings.NewReader("x"), "src.txt"); err != nil {
+		t.Fatalf("UploadFile(src.txt): %v", err)
+	}
+	long := strings.Repeat("a", 300)
+	for _, key := range []string{long, "dir/" + long, long + "/file"} {
+		if _, err := client.UploadFile(t.Context(), strings.NewReader("x"), key); !errors.Is(err, storageerr.ErrFileNameInvalid) {
+			t.Errorf("UploadFile error = %v, want ErrFileNameInvalid", err)
+		}
+		if err := client.CopyFile(t.Context(), "src.txt", key, false); !errors.Is(err, storageerr.ErrFileNameInvalid) {
+			t.Errorf("CopyFile error = %v, want ErrFileNameInvalid", err)
+		}
+		if err := client.MoveFile(t.Context(), "src.txt", key, false); !errors.Is(err, storageerr.ErrFileNameInvalid) {
+			t.Errorf("MoveFile error = %v, want ErrFileNameInvalid", err)
+		}
+	}
+}
+
 // fixFilePath is the path half of resolveKeyPath, which the tests below pin.
 func (c *Client) fixFilePath(key string) (string, error) {
 	filePath, _, err := c.resolveKeyPath(key)
@@ -291,6 +316,9 @@ func TestClient_DirectoryKeyTreatedAsNotFound(t *testing.T) {
 
 	if _, e = client.DownloadFile(ctx, "images"); !errors.Is(e, storageerr.ErrNotFound) {
 		t.Fatalf("DownloadFile(dir) error = %v, want %v", e, storageerr.ErrNotFound)
+	}
+	if _, e = client.StatFile(ctx, "images"); !errors.Is(e, storageerr.ErrNotFound) {
+		t.Fatalf("StatFile(dir) error = %v, want %v", e, storageerr.ErrNotFound)
 	}
 	// Deletion is idempotent, so a key holding a directory reports success; the
 	// directory itself must still be left alone (asserted at the end).

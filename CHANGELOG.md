@@ -183,6 +183,10 @@ changelog" below points at the ones most likely to surprise an upgrade.
   whose `Expires` is not in the future (and has no `max-age`) is not cached, a
   cache entry whose body is gone reads as a miss and is cleaned up, and
   `CommonCache.Delete` and `Save` honour their context while waiting for a key.
+- `fileserver.NewCDNAdapter` returns an error for a `PutBase` that is not an
+  absolute http(s) URL without query and fragment, as it does for `GetBase`. It
+  used to accept `files` or `/files` and issue upload URLs without a host.
+  `file.NewLocalFileService` is unaffected.
 - `storage`: an invalid client-supplied upload file name or `biz_dir` matches
   `storageerr.ErrFileNameInvalid` (400 instead of 500). `urlhandler` puts keys
   in the form `storage.NormalizeKey` gives them in both directions, so
@@ -219,6 +223,10 @@ changelog" below points at the ones most likely to surprise an upgrade.
 
 ### Fixed
 
+- `storage/fileserver`: an upload answers 400 instead of 500 when the client
+  disconnects before the end of the body, or when the store refuses the key as
+  invalid. `storage/local` fails with `storageerr.ErrFileNameInvalid` when a
+  name to write is longer than the filesystem allows.
 - `cache.GetJsonEx` and `GetObjectEx` with `WithSingleflight` give each caller of
   a shared build its own decoded copy, as a cache hit does. They handed all of them
   the same pointer, map or slice, so one caller's change reached the others.

@@ -6,6 +6,8 @@ import (
 	"errors"
 	"io"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/go-sphere/sphere/cache/mcache"
 	"github.com/go-sphere/sphere/cache/memory"
@@ -99,6 +101,36 @@ func TestClientCopyFileOverwriteBehavior(t *testing.T) {
 		var nilCtx context.Context
 		if _, err := client.UploadFile(nilCtx, bytes.NewBufferString("ok"), "nilctx.txt"); err != nil {
 			t.Fatalf("UploadFile(nil ctx) error = %v", err)
+		}
+	})
+}
+
+func TestClientExpiresObjects(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := mcache.NewByteCache()
+		defer func() { _ = c.Close() }()
+		client, err := NewClient(Config{Expires: new(time.Minute)}, c)
+		if err != nil {
+			t.Fatalf("NewClient() error = %v", err)
+		}
+		if _, err := client.UploadFile(t.Context(), bytes.NewBufferString("x"), "a.txt"); err != nil {
+			t.Fatalf("UploadFile() error = %v", err)
+		}
+		time.Sleep(59 * time.Second)
+		// A copy gets a fresh TTL.
+		if err := client.CopyFile(t.Context(), "a.txt", "b.txt", false); err != nil {
+			t.Fatalf("CopyFile() error = %v", err)
+		}
+		time.Sleep(2 * time.Second)
+		if ok, err := client.IsFileExists(t.Context(), "a.txt"); err != nil || ok {
+			t.Errorf("IsFileExists(a.txt) = %v, %v; want it expired", ok, err)
+		}
+		if ok, err := client.IsFileExists(t.Context(), "b.txt"); err != nil || !ok {
+			t.Errorf("IsFileExists(b.txt) = %v, %v; want it present", ok, err)
+		}
+		time.Sleep(time.Minute)
+		if ok, err := client.IsFileExists(t.Context(), "b.txt"); err != nil || ok {
+			t.Errorf("IsFileExists(b.txt) = %v, %v; want it expired", ok, err)
 		}
 	})
 }

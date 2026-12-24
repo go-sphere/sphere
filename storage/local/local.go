@@ -134,6 +134,15 @@ func isMissing(err error) bool {
 	return errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) || errors.Is(err, syscall.ENAMETOOLONG)
 }
 
+// writeError reports a path the filesystem cannot hold (ENAMETOOLONG) as an
+// invalid key, which is what it is to the caller; other errors pass through.
+func writeError(err error) error {
+	if errors.Is(err, syscall.ENAMETOOLONG) {
+		return storageerr.ErrFileNameInvalid
+	}
+	return err
+}
+
 // Client is a filesystem storage.Storage under Config.RootDir. It also
 // implements storage.FileStater and storage.FileLister. Create it with
 // NewClient; the zero value is not usable. Client holds no mutable state and
@@ -208,6 +217,9 @@ func (c *Client) resolveKeyPath(key string) (string, string, error) {
 // error although the new content is already in place (and an overwrite has
 // already replaced what was there): the write happened, but it may not survive
 // a power loss.
+//
+// A key with a path component longer than the filesystem allows fails with
+// storageerr.ErrFileNameInvalid, here and as a move or copy destination.
 func (c *Client) UploadFile(ctx context.Context, file io.Reader, key string) (string, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -229,10 +241,10 @@ func (c *Client) UploadFile(ctx context.Context, file io.Reader, key string) (st
 	}
 	err = os.MkdirAll(filepath.Dir(filePath), 0o750)
 	if err != nil {
-		return "", err
+		return "", writeError(err)
 	}
 	if err = writeFileAtomic(filePath, file); err != nil {
-		return "", err
+		return "", writeError(err)
 	}
 	return key, nil
 }
@@ -567,10 +579,10 @@ func (c *Client) MoveFile(ctx context.Context, sourceKey string, destinationKey 
 		return nil
 	}
 	if e := os.MkdirAll(filepath.Dir(destinationPath), 0o750); e != nil {
-		return e
+		return writeError(e)
 	}
 	if e := c.checkOverwrite(destinationPath, overwrite); e != nil {
-		return e
+		return writeError(e)
 	}
 	if e := os.Rename(sourcePath, destinationPath); e != nil {
 		return e
@@ -646,10 +658,10 @@ func (c *Client) CopyFile(ctx context.Context, sourceKey string, destinationKey 
 		return nil
 	}
 	if e := os.MkdirAll(filepath.Dir(destinationPath), 0o750); e != nil {
-		return e
+		return writeError(e)
 	}
 	if e := c.checkOverwrite(destinationPath, overwrite); e != nil {
-		return e
+		return writeError(e)
 	}
 	return writeFileAtomic(destinationPath, srcFile)
 }

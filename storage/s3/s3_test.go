@@ -635,6 +635,28 @@ func TestS3ClientFailedMultipartUploadAborts(t *testing.T) {
 	}
 }
 
+// Abandoned parts are billed until removed, so a canceled upload is aborted too.
+func TestS3ClientCanceledMultipartUploadAborts(t *testing.T) {
+	client, fake := newFakeClient(t, Config{PartSize: minPartSize})
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	gone := readerFunc(func([]byte) (int, error) {
+		cancel()
+		return 0, context.Canceled
+	})
+	body := io.MultiReader(bytes.NewReader(make([]byte, minPartSize+10)), gone)
+	if _, err := client.UploadFile(ctx, body, "doc.txt"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("UploadFile(canceled) error = %v, want context.Canceled", err)
+	}
+	if ops := fake.Ops(); !slices.Contains(ops, "AbortMultipartUpload") {
+		t.Fatalf("requests = %v, want an AbortMultipartUpload", ops)
+	}
+}
+
+type readerFunc func([]byte) (int, error)
+
+func (f readerFunc) Read(p []byte) (int, error) { return f(p) }
+
 // UploadFile has no length for its reader, so the configured PartSize is what
 // bounds the per-upload buffer.
 func TestS3ClientUploadFileUsesPartSize(t *testing.T) {

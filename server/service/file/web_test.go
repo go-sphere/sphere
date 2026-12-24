@@ -4,11 +4,16 @@ import (
 	"context"
 	"errors"
 	"io/fs"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/go-sphere/httpx"
+	"github.com/go-sphere/httpx/stdx"
 	"github.com/go-sphere/sphere/cache"
 	"github.com/go-sphere/sphere/core/task"
 	"github.com/go-sphere/sphere/core/task/tasktest"
@@ -59,6 +64,82 @@ func TestWebStopReleasesOwnedUploadTokenCache(t *testing.T) {
 	// twice or turn the second Stop into an error.
 	if err := web.Stop(ctx); err != nil {
 		t.Fatalf("second Stop = %v, want nil", err)
+	}
+}
+
+// TestLocalFileServiceOverHTTP drives the assembled service through its routes:
+// a one-time upload, then a public, cacheable download.
+func TestLocalFileServiceOverHTTP(t *testing.T) {
+	t.Parallel()
+	adapter, err := NewLocalFileService(LocalFileServiceConfig{
+		RootDir:    t.TempDir(),
+		PublicBase: "http://files.test/",
+	})
+	if err != nil {
+		t.Fatalf("NewLocalFileService: %v", err)
+	}
+	engine := stdx.New(stdx.WithAddr("127.0.0.1:0"))
+	web := NewWebServer(engine, adapter)
+	started := make(chan error, 1)
+	go func() { started <- web.Start(t.Context()) }()
+	for !engine.IsRunning() {
+		select {
+		case err := <-started:
+			t.Fatalf("Start: %v", err)
+		case <-time.After(time.Millisecond):
+		}
+	}
+	defer func() {
+		if err := errors.Join(web.Stop(context.Background()), <-started); err != nil {
+			t.Errorf("Stop: %v", err)
+		}
+	}()
+
+	do := func(method, url, body string) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		engine.(http.Handler).ServeHTTP(rec, httptest.NewRequest(method, url, strings.NewReader(body)))
+		return rec
+	}
+	auth, err := adapter.GenerateUploadAuth(t.Context(), storage.UploadAuthRequest{FileName: "a.txt", Dir: "u/1"})
+	if err != nil {
+		t.Fatalf("GenerateUploadAuth: %v", err)
+	}
+	if rec := do(http.MethodPut, auth.Authorization.Value, "payload"); rec.Code != http.StatusOK {
+		t.Fatalf("upload = %d %s, want 200", rec.Code, rec.Body)
+	}
+	if rec := do(http.MethodPut, auth.Authorization.Value, "again"); rec.Code != http.StatusBadRequest {
+		t.Errorf("second upload with the same token = %d, want 400", rec.Code)
+	}
+	rec := do(http.MethodGet, auth.File.URL, "")
+	if rec.Code != http.StatusOK || rec.Body.String() != "payload" {
+		t.Errorf("download = %d %q, want 200 payload", rec.Code, rec.Body)
+	}
+	if got := rec.Header().Get("Cache-Control"); got != "max-age=3600" {
+		t.Errorf("Cache-Control = %q, want max-age=3600", got)
+	}
+}
+
+type failingStopEngine struct {
+	*stubEngine
+	err error
+}
+
+func (e failingStopEngine) Stop(context.Context) error { return e.err }
+
+// TestWebStopReportsEngineError pins that a drain that failed is not hidden by
+// the FileServer closing cleanly.
+func TestWebStopReportsEngineError(t *testing.T) {
+	t.Parallel()
+	adapter, err := NewLocalFileService(LocalFileServiceConfig{
+		RootDir:    t.TempDir(),
+		PublicBase: "http://127.0.0.1/",
+	})
+	if err != nil {
+		t.Fatalf("NewLocalFileService: %v", err)
+	}
+	web := NewWebServer(failingStopEngine{newStubEngine(), context.DeadlineExceeded}, adapter)
+	if err := web.Stop(t.Context()); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("Stop = %v, want context.DeadlineExceeded", err)
 	}
 }
 
