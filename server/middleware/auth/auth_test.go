@@ -137,6 +137,7 @@ func TestWithPrefixTransform(t *testing.T) {
 		want   string
 	}{
 		{name: "standard prefix", prefix: "Bearer", text: "Bearer my-token-123", want: "my-token-123"},
+		{name: "scheme is case-insensitive", prefix: "Bearer", text: "bearer my-token-123", want: "my-token-123"},
 		{name: "prefix requires whitespace boundary", prefix: "Bearer", text: "BearerToken", want: "BearerToken"},
 		{name: "multiple spaces are trimmed", prefix: "Bearer", text: "Bearer   my-token-123  ", want: "my-token-123"},
 		{name: "prefix option is trimmed", prefix: " Bearer ", text: "Bearer my-token-123", want: "my-token-123"},

@@ -391,3 +391,16 @@ func TestStdioBackendDisableStackClearsInheritedStackAt(t *testing.T) {
 		t.Fatalf("re-enabled child should emit stack again, got %q", reEnabledOut)
 	}
 }
+
+// TestStackOptionsLastOneWins pins the order of the two stack options within
+// one call.
+func TestStackOptionsLastOneWins(t *testing.T) {
+	t.Parallel()
+
+	if o := NewOptions(DisableStack(), WithStackAt(LevelWarn)); o.DisableStack || o.AddStackAt == nil || *o.AddStackAt != LevelWarn {
+		t.Errorf("WithStackAt last: options = %+v, want stacks at warn", o)
+	}
+	if o := NewOptions(WithStackAt(LevelWarn), DisableStack()); !o.DisableStack || o.AddStackAt != nil {
+		t.Errorf("DisableStack last: options = %+v, want no stacks", o)
+	}
+}

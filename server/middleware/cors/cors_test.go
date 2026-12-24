@@ -353,6 +353,7 @@ func TestCORS_RejectsSpoofedOriginsAndEmitsVaryRequestHeaders(t *testing.T) {
 	for _, spoofed := range []string{
 		"https://evil.com/https://example.com",
 		"https://example.com@evil.com",
+		"https://user@example.com",
 		"javascript:alert(1)//https://example.com",
 		"ftp://example.com",
 		"https://example.com?redirect=https://evil.com",

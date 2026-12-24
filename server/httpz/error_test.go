@@ -164,6 +164,31 @@ func TestAbortWithJsonError_CustomParserPreservesMessageAndCode(t *testing.T) {
 	}
 }
 
+// TestAbortWithJsonError_StatusAsCodeIsZero pins that a parser reporting the
+// status as the code yields 0, the code of an unclassified error, unless the
+// error itself carries that code.
+func TestAbortWithJsonError_StatusAsCodeIsZero(t *testing.T) {
+	t.Cleanup(func() { SetDefaultErrorParser(ParseError) })
+	SetDefaultErrorParser(func(error) (int32, int32, string) {
+		return http.StatusNotFound, http.StatusNotFound, "user not found"
+	})
+
+	for _, tt := range []struct {
+		name string
+		err  error
+		want int
+	}{
+		{name: "unclassified", err: errors.New("not found"), want: 0},
+		{name: "own code", err: httpx.NewError(http.StatusNotFound, http.StatusNotFound, "", errors.New("not found")), want: http.StatusNotFound},
+	} {
+		ctx := httpxmock.New(nil)
+		AbortWithJsonError(ctx, tt.err)
+		if got := errorBody(t, ctx).Code; got != tt.want {
+			t.Errorf("%s: code = %d, want %d", tt.name, got, tt.want)
+		}
+	}
+}
+
 // TestAbortWithJsonError_CustomParserMessageBeatsMessageError pins that a
 // custom parser can rewrite (for example localize) the message of an error
 // carrying an httpx.MessageError, and that the MessageError still fills in

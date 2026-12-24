@@ -90,8 +90,8 @@ func TestNewTimeoutBecomes504(t *testing.T) {
 
 // TestNewLeavesOtherOutcomesAlone pins what the middleware must not touch: an
 // explicit status keeps deciding the response after the deadline, an error
-// returned in time is passed through, and a handler that ignores its context
-// succeeds.
+// returned in time or after the client left is passed through, and a handler
+// that ignores its context succeeds.
 func TestNewLeavesOtherOutcomesAlone(t *testing.T) {
 	t.Parallel()
 
@@ -107,6 +107,16 @@ func TestNewLeavesOtherOutcomesAlone(t *testing.T) {
 	err = httpxmock.Run(request(t.Context()), func(httpx.Context) error { return errEarly }, New(time.Minute))
 	if err != errEarly {
 		t.Errorf("error before the deadline = %v, want it unchanged", err)
+	}
+
+	gone, cancel := context.WithCancel(t.Context())
+	err = httpxmock.Run(request(gone), func(c httpx.Context) error {
+		cancel()
+		<-c.Context().Done()
+		return errEarly
+	}, New(time.Minute))
+	if err != errEarly {
+		t.Errorf("error after the client left = %v, want it unchanged", err)
 	}
 
 	err = httpxmock.Run(request(t.Context()), func(c httpx.Context) error {
