@@ -35,6 +35,20 @@ changelog" below points at the ones most likely to surprise an upgrade.
   sphere no longer requires `github.com/hibiken/asynq` and
   `github.com/robfig/cron/v3`.
 
+- `cache.FetchCached`, the builder of `GetEx`, `GetObjectEx` and `GetJsonEx`,
+  takes a context:
+
+  | Before | After |
+  |---|---|
+  | `func() (T, error)` | `func(ctx context.Context) (T, error)` |
+
+  A builder had to capture its caller's ctx, and with `WithSingleflight` that
+  made one caller leaving fail the shared build for everyone waiting. The ctx it
+  now receives is not canceled with any single caller there; without
+  `WithSingleflight` it is the caller's own. Add the parameter and use it in place
+  of the captured ctx. A shared build has no deadline, so put a timeout on ctx if
+  the work can hang.
+
 ### Added
 
 - `boot.RunContext`: `Run` with a parent context. Cancelling it requests the

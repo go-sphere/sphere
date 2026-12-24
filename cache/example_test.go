@@ -48,7 +48,7 @@ func ExampleGetEx() {
 	defer func() { _ = c.Close() }()
 
 	calls := 0
-	load := func() (user, error) {
+	load := func(context.Context) (user, error) {
 		calls++
 		return user{Name: "Grace"}, nil
 	}

@@ -23,3 +23,12 @@
 - package github.com/go-sphere/sphere/scheduler/asynq: removed
 - package github.com/go-sphere/sphere/scheduler/cron: removed
 - package github.com/go-sphere/sphere/scheduler/test: removed
+
+# The read-through builder receives a context. A builder that captured its
+# caller's ctx made a WithSingleflight build fail for every waiter when that
+# caller left. Add the parameter and use it in place of the captured ctx. The
+# three loaders are listed because they take a FetchCached.
+- ./cache.FetchCached: changed from func() (T, error) to func(context.Context) (T, error)
+- ./cache.GetEx: changed from func[T any](context.Context, ExpirableCache[T], string, FetchCached[T], ...Option) (T, bool, error) to func[T any](context.Context, ExpirableCache[T], string, FetchCached[T], ...Option) (T, bool, error)
+- ./cache.GetJsonEx: changed from func[T any](context.Context, ExpirableByteCache, string, FetchCached[T], ...Option) (T, bool, error) to func[T any](context.Context, ExpirableByteCache, string, FetchCached[T], ...Option) (T, bool, error)
+- ./cache.GetObjectEx: changed from func[T any](context.Context, ExpirableByteCache, github.com/go-sphere/confstore/codec.Decoder, github.com/go-sphere/confstore/codec.Encoder, string, FetchCached[T], ...Option) (T, bool, error) to func[T any](context.Context, ExpirableByteCache, github.com/go-sphere/confstore/codec.Decoder, github.com/go-sphere/confstore/codec.Encoder, string, FetchCached[T], ...Option) (T, bool, error)

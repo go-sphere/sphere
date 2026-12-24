@@ -82,10 +82,10 @@ func WithNeverExpire() Option {
 // deadline.
 //
 // The builder that runs is the starting caller's, on behalf of every caller
-// that joins. It takes no ctx, so one that closes over its caller's ctx ties
-// the shared build to that caller: when that ctx ends, the build fails for
-// everyone waiting. Give a shared builder a context of its own, for example
-// context.WithoutCancel(ctx) with a timeout.
+// that joins. The ctx it receives carries the starting caller's values but not
+// its cancellation or deadline, so one caller leaving does not fail the build
+// for the others. Nothing else bounds the build: a builder that can hang should
+// put a timeout on that ctx.
 //
 // Calls are deduplicated by cache key alone, so a group must not be shared
 // between loads of different value types (the merged result is asserted to T
@@ -217,7 +217,10 @@ func GetJson[T any](ctx context.Context, c ExpirableByteCache, key string) (T, b
 // If the error is nil, it indicates that the object was successfully fetched or built. So a cache can be set.
 // If the object is not found or cannot be built, it should return a zero value of type T and an error.
 // Then the cache will not be set.
-type FetchCached[T any] = func() (obj T, err error)
+//
+// Use ctx, not one captured from the caller, for the work the builder does. It
+// is the ctx passed to the loader, except with WithSingleflight; see there.
+type FetchCached[T any] = func(ctx context.Context) (obj T, err error)
 
 // GetEx returns a cached value, or calls builder on a miss and stores the
 // result. A builder error is returned with found=false and nothing is stored.
@@ -297,7 +300,7 @@ func load[T any](
 		newObj, err := loadShared(ctx, opts.singleflight, key, setter, builder, opts)
 		return newObj, err == nil, err
 	}
-	newObj, err := builder()
+	newObj, err := builder(ctx)
 	if err != nil {
 		var zero T
 		return zero, false, err
@@ -323,8 +326,8 @@ func writeBack[T any](ctx context.Context, key string, obj T, setter func(contex
 const writeBackTimeout = 30 * time.Second
 
 // loadShared runs builder at most once per key across concurrent callers of
-// group and stores its result. The shared build runs on its own goroutine and
-// writes under ctx stripped of cancellation and deadline, so a caller whose
+// group and stores its result. The shared build runs on its own goroutine;
+// it and the write use ctx stripped of cancellation and deadline, so a caller whose
 // ctx ends stops waiting with ctx.Err() while the build and write still
 // complete for the callers that remain. A builder panic is re-raised in every waiting caller.
 func loadShared[T any](
@@ -347,7 +350,7 @@ func loadShared[T any](
 	// stored. The write gets a bound of its own instead, so a backend that
 	// never answers cannot keep the flight, and every later call for the key,
 	// waiting forever.
-	writeBase := context.WithoutCancel(ctx)
+	shared := context.WithoutCancel(ctx)
 	ch := group.DoChan(key, func() (val any, err error) {
 		// DoChan re-panics on a fresh goroutine, which no caller can recover,
 		// so carry the panic back to the callers instead.
@@ -356,9 +359,9 @@ func loadShared[T any](
 				err = &builderPanic{value: r}
 			}
 		}()
-		nObj, err := builder()
+		nObj, err := builder(shared)
 		if err == nil {
-			writeCtx, cancel := context.WithTimeout(writeBase, writeBackTimeout)
+			writeCtx, cancel := context.WithTimeout(shared, writeBackTimeout)
 			defer cancel()
 			writeBack(writeCtx, key, nObj, setter, opts)
 		}

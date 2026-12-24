@@ -87,7 +87,7 @@ func assertNotCached[T any](t *testing.T, c cache.ExpirableCache[T], key string)
 
 func TestGetExSingleflightNilInterfaceValue(t *testing.T) {
 	c := mcache.NewMapCache[error]()
-	builder := func() (error, error) { return nil, nil }
+	builder := func(context.Context) (error, error) { return nil, nil }
 	v, found, err := cache.GetEx(t.Context(), c, "k", builder, cache.WithSingleflight(&singleflight.Group{}))
 	if v != nil || !found || err != nil {
 		t.Fatalf("GetEx = (%v, %v, %v), want (nil, true, nil)", v, found, err)
@@ -107,7 +107,7 @@ func TestGetExSingleflightBuildsOnce(t *testing.T) {
 		gate := make(chan struct{})
 
 		var calls atomic.Int32
-		builder := func() (string, error) {
+		builder := func(context.Context) (string, error) {
 			calls.Add(1)
 			<-gate
 			return "shared", nil
@@ -161,7 +161,7 @@ func TestGetExSingleflightErrorSharedAndNotCached(t *testing.T) {
 		buildErr := errors.New("build failed")
 
 		var calls atomic.Int32
-		builder := func() (int, error) {
+		builder := func(context.Context) (int, error) {
 			calls.Add(1)
 			<-gate
 			return 42, buildErr
@@ -221,7 +221,7 @@ func TestGetExSingleflightWaiterHonoursCtx(t *testing.T) {
 		c := ctxCheckingCache[string]{mcache.NewMapCache[string]()}
 		group := &singleflight.Group{}
 		gate := make(chan struct{})
-		builder := func() (string, error) {
+		builder := func(context.Context) (string, error) {
 			<-gate
 			return "shared", nil
 		}
@@ -268,6 +268,56 @@ func TestGetExSingleflightWaiterHonoursCtx(t *testing.T) {
 	})
 }
 
+// TestGetExSingleflightBuilderCtxOutlivesStarter pins the ctx a shared builder
+// receives: it keeps the starting caller's values, but that caller leaving does
+// not cancel it, so a builder that honors its ctx still serves the others.
+func TestGetExSingleflightBuilderCtxOutlivesStarter(t *testing.T) {
+	type ctxKey struct{}
+	synctest.Test(t, func(t *testing.T) {
+		c := mcache.NewMapCache[string]()
+		group := &singleflight.Group{}
+		builder := func(ctx context.Context) (string, error) {
+			select {
+			case <-time.After(time.Minute):
+				v, _ := ctx.Value(ctxKey{}).(string)
+				return v, nil
+			case <-ctx.Done():
+				return "", ctx.Err()
+			}
+		}
+
+		starterCtx, cancel := context.WithTimeout(context.WithValue(t.Context(), ctxKey{}, "starter"), time.Second)
+		defer cancel()
+		var wg sync.WaitGroup
+		wg.Go(func() {
+			if _, _, err := cache.GetEx(starterCtx, c, "k", builder, cache.WithSingleflight(group)); !errors.Is(err, context.DeadlineExceeded) {
+				t.Errorf("starter err = %v, want context.DeadlineExceeded", err)
+			}
+		})
+		synctest.Wait()
+		wg.Go(func() {
+			val, found, err := cache.GetEx(t.Context(), c, "k", builder, cache.WithSingleflight(group))
+			if err != nil || !found || val != "starter" {
+				t.Errorf("waiter = (%q, %v, %v), want (\"starter\", true, nil)", val, found, err)
+			}
+		})
+		wg.Wait()
+	})
+}
+
+// TestGetExBuilderReceivesCallerCtx pins that an unshared build is canceled
+// with its caller.
+func TestGetExBuilderReceivesCallerCtx(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	_, found, err := cache.GetEx(ctx, mcache.NewMapCache[string](), "k", func(ctx context.Context) (string, error) {
+		cancel()
+		return "", ctx.Err()
+	})
+	if found || !errors.Is(err, context.Canceled) {
+		t.Fatalf("GetEx = (found %v, %v), want context.Canceled", found, err)
+	}
+}
+
 // TestGetExSingleflightStarterCancelStillFills checks that when the caller
 // that started a shared build leaves, the build and its cache write still
 // complete for a caller that is still waiting.
@@ -276,7 +326,7 @@ func TestGetExSingleflightStarterCancelStillFills(t *testing.T) {
 		c := ctxCheckingCache[string]{mcache.NewMapCache[string]()}
 		group := &singleflight.Group{}
 		gate := make(chan struct{})
-		builder := func() (string, error) {
+		builder := func(context.Context) (string, error) {
 			<-gate
 			return "shared", nil
 		}
@@ -329,7 +379,7 @@ func TestGetExSingleflightStarterDeadlineStillFills(t *testing.T) {
 		c := ctxCheckingCache[string]{mcache.NewMapCache[string]()}
 		group := &singleflight.Group{}
 		gate := make(chan struct{})
-		builder := func() (string, error) {
+		builder := func(context.Context) (string, error) {
 			<-gate
 			return "shared", nil
 		}
@@ -373,7 +423,7 @@ func TestGetExSingleflightStarterDeadlineStillFills(t *testing.T) {
 // whatever the builder returned next to its error.
 func TestGetExBuilderErrorReturnsZero(t *testing.T) {
 	boom := errors.New("boom")
-	builder := func() (int, error) { return 42, boom }
+	builder := func(context.Context) (int, error) { return 42, boom }
 	for name, opts := range map[string][]cache.Option{
 		"plain":        nil,
 		"singleflight": {cache.WithSingleflight(&singleflight.Group{})},
@@ -416,7 +466,7 @@ func TestDynamicTTLAcceptsNilInterfaceValue(t *testing.T) {
 // on a goroutine nobody can recover.
 func TestGetExSingleflightBuilderPanic(t *testing.T) {
 	c := mcache.NewMapCache[string]()
-	builder := func() (string, error) { panic("boom") }
+	builder := func(context.Context) (string, error) { panic("boom") }
 
 	recovered := func() (r any) {
 		defer func() { r = recover() }()
@@ -449,7 +499,7 @@ func TestGetExCacheWriteFailureStillReturnsValue(t *testing.T) {
 			c := newRecordingCache[string]()
 			c.setErr = errors.New("backend down")
 
-			val, found, err := cache.GetEx(t.Context(), c, "k", func() (string, error) {
+			val, found, err := cache.GetEx(t.Context(), c, "k", func(context.Context) (string, error) {
 				return "built", nil
 			}, tc.opts...)
 			if err != nil || !found || val != "built" {
@@ -470,7 +520,7 @@ func TestGetExDynamicTTLTypeMismatchIgnoredOnRead(t *testing.T) {
 	t.Parallel()
 
 	c := newRecordingCache[int]()
-	val, found, err := cache.GetEx(t.Context(), c, "k", func() (int, error) {
+	val, found, err := cache.GetEx(t.Context(), c, "k", func(context.Context) (int, error) {
 		return 7, nil
 	}, cache.WithDynamicTTL(func(string) (bool, time.Duration) { return true, time.Minute }))
 	if err != nil || !found || val != 7 {
@@ -489,7 +539,7 @@ func TestGetExGetterErrorSkipsBuilder(t *testing.T) {
 	c.getErr = errors.New("read failed")
 
 	called := false
-	val, found, err := cache.GetEx(t.Context(), c, "k", func() (string, error) {
+	val, found, err := cache.GetEx(t.Context(), c, "k", func(context.Context) (string, error) {
 		called = true
 		return "built", nil
 	})
@@ -512,7 +562,7 @@ func TestGetExDynamicTTLApplied(t *testing.T) {
 	}
 
 	c := newRecordingCache[int]()
-	if _, _, err := cache.GetEx(t.Context(), c, "long", func() (int, error) { return 30, nil },
+	if _, _, err := cache.GetEx(t.Context(), c, "long", func(context.Context) (int, error) { return 30, nil },
 		cache.WithDynamicTTL(ttlFor)); err != nil {
 		t.Fatalf("GetEx long: %v", err)
 	}
@@ -522,7 +572,7 @@ func TestGetExDynamicTTLApplied(t *testing.T) {
 
 	// The calculator overrides a static WithExpiration: returning false
 	// stores without a TTL.
-	if _, _, err := cache.GetEx(t.Context(), c, "short", func() (int, error) { return 1, nil },
+	if _, _, err := cache.GetEx(t.Context(), c, "short", func(context.Context) (int, error) { return 1, nil },
 		cache.WithExpiration(time.Hour), cache.WithDynamicTTL(ttlFor)); err != nil {
 		t.Fatalf("GetEx short: %v", err)
 	}
@@ -561,7 +611,7 @@ func TestGetJsonExReadThrough(t *testing.T) {
 	c := newRecordingCache[[]byte]()
 
 	calls := 0
-	builder := func() (payload, error) {
+	builder := func(context.Context) (payload, error) {
 		calls++
 		return payload{N: 1}, nil
 	}
@@ -605,7 +655,7 @@ func TestGetJsonExCorruptEntry(t *testing.T) {
 	}
 
 	calls := 0
-	got, found, err := cache.GetJsonEx(ctx, c, "k", func() (payload, error) {
+	got, found, err := cache.GetJsonEx(ctx, c, "k", func(context.Context) (payload, error) {
 		calls++
 		return payload{N: 1}, nil
 	})
@@ -637,7 +687,7 @@ func TestGetJsonExSchemaChange(t *testing.T) {
 	}
 
 	calls := 0
-	builder := func() (v2, error) {
+	builder := func(context.Context) (v2, error) {
 		calls++
 		return v2{ID: 7}, nil
 	}
@@ -663,7 +713,7 @@ func TestGetExCodecCacheDecodeErrorIsMiss(t *testing.T) {
 		t.Fatalf("seed: %v", err)
 	}
 	typed := cache.NewJsonCache[int](inner)
-	got, found, err := cache.GetEx(ctx, typed, "k", func() (int, error) { return 5, nil })
+	got, found, err := cache.GetEx(ctx, typed, "k", func(context.Context) (int, error) { return 5, nil })
 	if err != nil || !found || got != 5 {
 		t.Fatalf("GetEx = (%d, %v, %v), want (5, true, nil)", got, found, err)
 	}
@@ -705,7 +755,7 @@ func TestGetObjectExCustomCodec(t *testing.T) {
 		return nil
 	})
 
-	got, found, err := cache.GetObjectEx[string](ctx, c, decode, encode, "k", func() (string, error) {
+	got, found, err := cache.GetObjectEx[string](ctx, c, decode, encode, "k", func(context.Context) (string, error) {
 		return "hello", nil
 	})
 	if err != nil || !found || got != "hello" {
@@ -719,7 +769,7 @@ func TestGetObjectExCustomCodec(t *testing.T) {
 	// An encoder failure on backfill is a setter error: ignored by the loader.
 	encodeErr := errors.New("encode failed")
 	failingEncode := codec.EncoderFunc(func(any) ([]byte, error) { return nil, encodeErr })
-	got, found, err = cache.GetObjectEx[string](ctx, c, decode, failingEncode, "enc", func() (string, error) {
+	got, found, err = cache.GetObjectEx[string](ctx, c, decode, failingEncode, "enc", func(context.Context) (string, error) {
 		return "v", nil
 	})
 	if err != nil || !found || got != "v" {
@@ -736,7 +786,7 @@ func TestLoaderSkipsNilOptionsAndPanicsOnSingleflightTypeMismatch(t *testing.T) 
 	if err := cache.Set(ctx, c, "nil-opt", []byte("ok"), nil); err != nil {
 		t.Fatalf("Set with nil option: %v", err)
 	}
-	got, found, err := cache.GetEx(ctx, c, "nil-opt-miss", func() ([]byte, error) {
+	got, found, err := cache.GetEx(ctx, c, "nil-opt-miss", func(context.Context) ([]byte, error) {
 		return []byte("v2"), nil
 	}, nil)
 	if err != nil || !found || string(got) != "v2" {
@@ -753,7 +803,7 @@ func TestLoaderSkipsNilOptionsAndPanicsOnSingleflightTypeMismatch(t *testing.T) 
 
 		var wg sync.WaitGroup
 		wg.Go(func() {
-			_, _, _ = cache.GetEx(ctx, intCache, "shared-key", func() (int, error) {
+			_, _, _ = cache.GetEx(ctx, intCache, "shared-key", func(context.Context) (int, error) {
 				close(entered)
 				<-gate
 				return 42, nil
@@ -767,7 +817,7 @@ func TestLoaderSkipsNilOptionsAndPanicsOnSingleflightTypeMismatch(t *testing.T) 
 			defer func() {
 				panicked = recover()
 			}()
-			_, _, _ = cache.GetEx(ctx, strCache, "shared-key", func() (string, error) {
+			_, _, _ = cache.GetEx(ctx, strCache, "shared-key", func(context.Context) (string, error) {
 				return "wrong", nil
 			}, cache.WithSingleflight(&group))
 		})
@@ -823,7 +873,7 @@ func TestGetExSingleflightClonesBytesAndChecksCanceledCtx(t *testing.T) {
 		defer func() { _ = c.Close() }()
 
 		called := false
-		val, found, err := cache.GetEx(ctx, c, "k-cancel", func() ([]byte, error) {
+		val, found, err := cache.GetEx(ctx, c, "k-cancel", func(context.Context) ([]byte, error) {
 			called = true
 			return []byte("value"), nil
 		}, cache.WithSingleflight(&singleflight.Group{}))
@@ -843,7 +893,7 @@ func TestGetExSingleflightClonesBytesAndChecksCanceledCtx(t *testing.T) {
 
 			group := &singleflight.Group{}
 			gate := make(chan struct{})
-			builder := func() ([]byte, error) {
+			builder := func(context.Context) ([]byte, error) {
 				<-gate
 				return []byte("shared-bytes"), nil
 			}
@@ -918,7 +968,7 @@ func TestGetExLogsFailedWriteBack(t *testing.T) {
 	c := newRecordingCache[int]()
 	c.setErr = errors.New("write failed")
 	for i, opts := range [][]cache.Option{nil, {cache.WithSingleflight(&singleflight.Group{})}} {
-		got, found, err := cache.GetEx(t.Context(), c, "k", func() (int, error) { return 7, nil }, opts...)
+		got, found, err := cache.GetEx(t.Context(), c, "k", func(context.Context) (int, error) { return 7, nil }, opts...)
 		if err != nil || !found || got != 7 {
 			t.Fatalf("GetEx = (%d, %v, %v), want (7, true, nil)", got, found, err)
 		}

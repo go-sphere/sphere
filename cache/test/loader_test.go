@@ -224,7 +224,7 @@ func TestGetEx(t *testing.T) {
 		t.Fatalf("seed hit key: %v", err)
 	}
 	builderCalls := 0
-	val, found, err := cache.GetEx(ctx, c, "hit", func() (string, error) {
+	val, found, err := cache.GetEx(ctx, c, "hit", func(context.Context) (string, error) {
 		builderCalls++
 		return "new", nil
 	})
@@ -236,7 +236,7 @@ func TestGetEx(t *testing.T) {
 	}
 
 	builderCalls = 0
-	val, found, err = cache.GetEx(ctx, c, "miss", func() (string, error) {
+	val, found, err = cache.GetEx(ctx, c, "miss", func(context.Context) (string, error) {
 		builderCalls++
 		return "built", nil
 	})
@@ -256,7 +256,7 @@ func TestGetEx(t *testing.T) {
 	}
 
 	bErr := errors.New("builder")
-	val, found, err = cache.GetEx(ctx, c, "err", func() (string, error) {
+	val, found, err = cache.GetEx(ctx, c, "err", func(context.Context) (string, error) {
 		return "", bErr
 	})
 	if !errors.Is(err, bErr) || found || val != "" {
@@ -285,7 +285,7 @@ func TestGetExSingleflightError(t *testing.T) {
 	g := &singleflight.Group{}
 	expectedErr := errors.New("builder failure")
 
-	val, found, err := cache.GetEx(ctx, c, "err-key", func() (int, error) {
+	val, found, err := cache.GetEx(ctx, c, "err-key", func(context.Context) (int, error) {
 		return 0, expectedErr
 	}, cache.WithSingleflight(g))
 
@@ -321,7 +321,7 @@ func TestGetObjectExAndGetJsonEx(t *testing.T) {
 		codec.DecoderFunc(json.Unmarshal),
 		codec.EncoderFunc(json.Marshal),
 		"hit",
-		func() (payload, error) {
+		func(context.Context) (payload, error) {
 			builderCalls++
 			return payload{Value: "new"}, nil
 		},
@@ -333,7 +333,7 @@ func TestGetObjectExAndGetJsonEx(t *testing.T) {
 		t.Fatalf("GetObjectEx hit mismatch: found=%v got=%+v builderCalls=%d", found, got, builderCalls)
 	}
 
-	got, found, err = cache.GetJsonEx(ctx, c, "miss", func() (payload, error) {
+	got, found, err = cache.GetJsonEx(ctx, c, "miss", func(context.Context) (payload, error) {
 		return payload{Value: "built"}, nil
 	})
 	if err != nil {
