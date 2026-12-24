@@ -165,6 +165,21 @@ func TestDecodeStringRejectsNonCanonicalPadding(t *testing.T) {
 	}
 }
 
+// TestDecodeStringRejectsTrailingCharacter pins that a character which adds no
+// byte is refused even when its bits are zero: "00" and "000" would otherwise
+// both name the single byte 0x00.
+func TestDecodeStringRejectsTrailingCharacter(t *testing.T) {
+	t.Parallel()
+
+	canonical := Std32Encoding.EncodeToString([]byte{0x00})
+	if got, err := Std32Encoding.DecodeString(canonical); err != nil || !bytes.Equal(got, []byte{0x00}) {
+		t.Fatalf("DecodeString(%q) = %v, %v", canonical, got, err)
+	}
+	if got, err := Std32Encoding.DecodeString(canonical + "0"); !errors.Is(err, ErrNonCanonical) {
+		t.Errorf("DecodeString(%q) = %v, %v, want ErrNonCanonical", canonical+"0", got, err)
+	}
+}
+
 func TestDecodeStringInvalidCharPrecedesPaddingLength(t *testing.T) {
 	t.Parallel()
 

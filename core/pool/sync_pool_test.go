@@ -203,3 +203,19 @@ func TestSyncPoolAccept(t *testing.T) {
 		t.Fatalf("expected buffer with cap < 100, got cap=%d", buf2.Cap())
 	}
 }
+
+// TestSyncPoolStoresResetResult covers a Reset that returns a new value instead
+// of changing the old one in place. sync.Pool may drop an object, so the check
+// is only that the value from before Reset never comes back.
+func TestSyncPoolStoresResetResult(t *testing.T) {
+	pool := NewSyncPool(
+		WithNew(func() []byte { return nil }),
+		WithReset(func(b []byte) []byte { return b[:0] }),
+	)
+	for range 100 {
+		pool.Put([]byte("secret"))
+		if got := pool.Get(); len(got) != 0 {
+			t.Fatalf("Get = %q, want the value Reset returned", got)
+		}
+	}
+}
