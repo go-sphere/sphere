@@ -157,7 +157,7 @@ The public API is a contract with downstream layouts; preserve backward compatib
 - Single Go module at the repo root; do not introduce nested modules or `go.work`.
 - Constructors are `New<Type>`; context is always the first parameter on context-aware funcs.
 - Imports are managed by `goimports` via `make fmt` — do not hand-order them.
-- Commits use Conventional Commits with the package as scope: `<type>(<scope>): <imperative summary>` (e.g. `fix(storage): …`, `feat(cache): …`); `!` plus a `BREAKING CHANGE:` footer for approved breaks. PRs should include the `go test ./...` evidence and call out which top-level packages were touched.
+- Commits use Conventional Commits with the package as scope: `<type>(<scope>): <imperative summary>` (e.g. `fix(storage): …`, `feat(cache): …`); from v0.1.0, `!` plus a `BREAKING CHANGE:` footer for approved breaks. PRs should include the `go test ./...` evidence and call out which top-level packages were touched.
 - `code_review/` and `.agents/` (both gitignored) hold past review notes and agent scratch, not a description of the current code.
 - `core/boot` has no package init side effects: the process timezone is the host's unless `main` calls `boot.InitTimezone` (templates call `boot.InitTimezone(boot.DefaultTimezone)`, i.e. `Asia/Shanghai`, first thing in `main`).
 
