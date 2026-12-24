@@ -123,6 +123,12 @@ func (c *Client) IsFileExists(ctx context.Context, key string) (bool, error) {
 	return c.cache.Exists(ctx, key)
 }
 
+// memoryReader adds a no-op Close to a bytes.Reader. io.NopCloser would hide
+// its Seek.
+type memoryReader struct{ *bytes.Reader }
+
+func (memoryReader) Close() error { return nil }
+
 // DownloadFile retrieves file data from the cache storage. A missing or
 // expired key fails with storageerr.ErrNotFound. The reader is backed by the
 // in-memory value; closing it is a no-op but still expected by the contract.
@@ -145,7 +151,7 @@ func (c *Client) DownloadFile(ctx context.Context, key string) (storage.Download
 		return storage.DownloadResult{}, storageerr.ErrNotFound
 	}
 	return storage.DownloadResult{
-		Reader: io.NopCloser(bytes.NewReader(data)),
+		Reader: memoryReader{bytes.NewReader(data)},
 		MIME:   mime.TypeByExtension(path.Ext(key)),
 		Size:   int64(len(data)),
 	}, nil

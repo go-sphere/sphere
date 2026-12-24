@@ -108,6 +108,10 @@ Each keeps its signature and changes what a caller observes.
   `TestFileServerDownloadWithoutKnownTypeIsOctetStream`. The file server answers
   `application/octet-stream` for a key with no known type; it used to leave the
   type to net/http's body sniffing.
+- **Range downloads.** Contract test: `TestFileServerDownloadRange`
+  (`storage/test`). The file server answers a single byte `Range` with 206, or
+  416 beyond the end, when the store's reader can seek (`local`, `kvcache`); it
+  used to ignore the header and answer 200 with the whole object.
 - **Telemetry span name.** A request with a non-standard method is named
   `HTTP` (plus the route), as the semantic conventions require, not `_OTHER`.
 - **Pointer JWT claims.** Contract test:

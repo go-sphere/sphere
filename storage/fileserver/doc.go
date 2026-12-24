@@ -47,6 +47,9 @@
 //   - A token is spent on its first PUT, even if storing the body fails.
 //   - Downloads answer GET and HEAD; HEAD returns the headers, Content-Length
 //     included, without reading the object.
+//   - Byte ranges (206/416) work when the store's reader can seek, as those of
+//     storage/local and storage/kvcache do; other stores answer with the whole
+//     object.
 //   - Downloads set X-Content-Type-Options: nosniff and
 //     Content-Disposition: attachment unless [WithInlineDownload] is used.
 //   - The cache belongs to the caller unless [WithOwnedCache] is given; the

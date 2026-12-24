@@ -247,9 +247,11 @@ func (a *FileServer) GenerateUploadAuth(ctx context.Context, req storage.UploadA
 // RegisterFileDownloader registers GET and HEAD /*filename on route, serving
 // DownloadFile(filename) with its MIME type and size. HEAD answers the same
 // status and headers, Content-Length included, without a body and without
-// reading the object; httpx does not answer HEAD for a GET route. Mount route
-// at the path of Config.GetBase. Responses carry X-Content-Type-Options:
-// nosniff and, unless WithInlineDownload is set, Content-Disposition:
+// reading the object; httpx does not answer HEAD for a GET route. When the
+// store's reader is an io.ReadSeeker of known size, a single byte range is
+// honored as httpx.ServeContent documents (206, or 416 beyond the end); other
+// readers are always served whole. Mount route at the path of Config.GetBase.
+// Responses carry X-Content-Type-Options: nosniff and, unless WithInlineDownload is set, Content-Disposition:
 // attachment; with WithCacheControl they also carry Cache-Control. A missing
 // object answers 404 and an invalid key 400.
 func (a *FileServer) RegisterFileDownloader(route httpx.Router) {
@@ -293,15 +295,16 @@ func (a *FileServer) RegisterFileDownloader(route httpx.Router) {
 			ctx.SetHeader("Content-Disposition", contentDisposition(filename))
 		}
 		mimeType := cmp.Or(result.MIME, "application/octet-stream")
+		// ServeContent needs the exact size, which a driver may not know.
+		if content, ok := result.Reader.(io.ReadSeeker); ok && result.Size >= 0 {
+			return httpx.ServeContent(ctx, mimeType, result.Size, content)
+		}
 		if ctx.Method() == http.MethodHead {
 			// DataFromReader sets Content-Length from size, so an empty body
 			// gives HEAD the length without reading the object.
 			_ = result.Reader.Close()
 			return ctx.DataFromReader(200, mimeType, http.NoBody, result.Size)
 		}
-		// TODO: once httpx releases ServeContent, serve a result.Reader that is an
-		// io.ReadSeeker through it. That adds Range (206/416) and drops the HEAD
-		// special case above; keep DataFromReader for readers that cannot seek.
 		// result.Reader is expected to be closed by httpx.DataFromReader, so we don't close it here.
 		return ctx.DataFromReader(200, mimeType, result.Reader, result.Size)
 	}

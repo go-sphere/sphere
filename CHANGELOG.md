@@ -50,6 +50,11 @@ changelog" below points at the ones most likely to surprise an upgrade.
   out of the access log. `logger.Log(lg)` is unchanged and still logs the raw
   query. `stack.WithAccessLog` passes these options to the stack's access-log
   layer.
+- `storage/fileserver`: downloads honour a single byte `Range` (206, or 416
+  beyond the end) and send `Accept-Ranges: bytes` when the store's reader can
+  seek: `storage/local` and, now, `storage/kvcache`. `s3` and `qiniu` stream
+  their objects and still answer with the whole object. Needs the `httpx`
+  release that adds `ServeContent`.
 
 ### Changed
 

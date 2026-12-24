@@ -139,7 +139,9 @@ type FileUploader interface {
 
 // DownloadResult is the structured output for download operations.
 type DownloadResult struct {
-	// Reader streams the object body. The caller must close it.
+	// Reader streams the object body. The caller must close it. A driver that
+	// can seek returns an io.ReadSeeker, which lets storage/fileserver serve
+	// byte ranges.
 	Reader io.ReadCloser
 	// MIME is the content type; it may be empty when the driver cannot
 	// determine one (drivers that derive it from the key's extension return

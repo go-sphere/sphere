@@ -16,6 +16,7 @@ import (
 	"github.com/go-sphere/sphere/server/httpz"
 	"github.com/go-sphere/sphere/storage"
 	"github.com/go-sphere/sphere/storage/fileserver"
+	"github.com/go-sphere/sphere/storage/local"
 )
 
 // newEngine returns a stdx engine and the http.Handler it is. stdx is the
@@ -283,6 +284,89 @@ func TestFileServerDownloadUnknownSize(t *testing.T) {
 	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/files/a.txt", nil))
 	if rec.Code != http.StatusOK || rec.Body.String() != "payload" {
 		t.Fatalf("download = %d %q, want 200 payload", rec.Code, rec.Body.String())
+	}
+}
+
+// streamOnlyStorage hides Seek, as the drivers that stream from a remote do.
+type streamOnlyStorage struct{ storage.Storage }
+
+func (s streamOnlyStorage) DownloadFile(ctx context.Context, key string) (storage.DownloadResult, error) {
+	result, err := s.Storage.DownloadFile(ctx, key)
+	result.Reader = struct{ io.ReadCloser }{result.Reader}
+	return result, err
+}
+
+// TestFileServerDownloadRange pins that a store whose reader can seek serves
+// byte ranges, and that one whose reader cannot serves the whole object.
+func TestFileServerDownloadRange(t *testing.T) {
+	localStore, err := local.NewClient(local.Config{RootDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stores := []struct {
+		name     string
+		store    storage.Storage
+		seekable bool
+	}{
+		{"local", localStore, true},
+		{"kvcache", newInMemoryStorage(t), true},
+		{"stream only", streamOnlyStorage{newInMemoryStorage(t)}, false},
+	}
+	requests := []struct {
+		name, method, rangeHeader string
+		status                    int
+		body, contentRange        string
+		contentLength             string
+	}{
+		{"first bytes", http.MethodGet, "bytes=0-2", http.StatusPartialContent, "pay", "bytes 0-2/7", "3"},
+		{"suffix", http.MethodGet, "bytes=-4", http.StatusPartialContent, "load", "bytes 3-6/7", "4"},
+		{"head", http.MethodHead, "bytes=0-2", http.StatusPartialContent, "", "bytes 0-2/7", "3"},
+		{"beyond the end", http.MethodGet, "bytes=7-", http.StatusRequestedRangeNotSatisfiable, "", "bytes */7", ""},
+		{"no range", http.MethodGet, "", http.StatusOK, "payload", "", "7"},
+	}
+	for _, s := range stores {
+		t.Run(s.name, func(t *testing.T) {
+			engine, handler := newEngine(t)
+			tokens := memory.NewByteCache()
+			t.Cleanup(func() { _ = tokens.Close() })
+			if _, err := s.store.UploadFile(t.Context(), strings.NewReader("payload"), "a.txt"); err != nil {
+				t.Fatal(err)
+			}
+			adapter, err := fileserver.NewCDNAdapter(fileserver.Config{
+				PutBase: "http://localhost/upload", GetBase: "http://localhost/files",
+			}, tokens, s.store)
+			if err != nil {
+				t.Fatal(err)
+			}
+			adapter.RegisterFileDownloader(engine.Group("/files"))
+
+			for _, r := range requests {
+				t.Run(r.name, func(t *testing.T) {
+					want := r
+					if !s.seekable {
+						want.status, want.contentRange, want.contentLength = http.StatusOK, "", "7"
+						if r.method == http.MethodGet {
+							want.body = "payload"
+						}
+					}
+					req := httptest.NewRequest(r.method, "/files/a.txt", nil)
+					if r.rangeHeader != "" {
+						req.Header.Set("Range", r.rangeHeader)
+					}
+					rec := httptest.NewRecorder()
+					handler.ServeHTTP(rec, req)
+					if rec.Code != want.status || rec.Body.String() != want.body {
+						t.Errorf("response = %d %q, want %d %q", rec.Code, rec.Body.String(), want.status, want.body)
+					}
+					if got := rec.Header().Get("Content-Range"); got != want.contentRange {
+						t.Errorf("Content-Range = %q, want %q", got, want.contentRange)
+					}
+					if got := rec.Header().Get("Content-Length"); want.contentLength != "" && got != want.contentLength {
+						t.Errorf("Content-Length = %q, want %q", got, want.contentLength)
+					}
+				})
+			}
+		})
 	}
 }
 
