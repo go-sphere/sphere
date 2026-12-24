@@ -1634,7 +1634,5 @@ Contract test: `utils/encoding/baseconv`: `TestDecodeStringInvalidCharPrecedesPa
   deliberately does not reclaim).
 - `badgerdb.Database` never runs `RunValueLogGC` and does not expose it, so the
   value log is not reclaimed.
-- `cache.GetEx`/`GetObjectEx`/`GetJsonEx` ignore the error from writing the
-  freshly built value back into the cache.
 - The `redis` driver takes a `*redis.Client`, so Cluster and Sentinel
   deployments are not supported.
