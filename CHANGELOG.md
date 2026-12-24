@@ -35,6 +35,18 @@ changelog" below points at the ones most likely to surprise an upgrade.
   sphere no longer requires `github.com/hibiken/asynq` and
   `github.com/robfig/cron/v3`.
 
+- `mq`, `mq/memory` and `mq/redis` moved to the `github.com/go-sphere/x`
+  module, with the same APIs. Update the imports:
+
+  | Before | After |
+  |---|---|
+  | `github.com/go-sphere/sphere/mq` | `github.com/go-sphere/x/mq` |
+  | `github.com/go-sphere/sphere/mq/memory` | `github.com/go-sphere/x/mq/memory` |
+  | `github.com/go-sphere/sphere/mq/redis` | `github.com/go-sphere/x/mq/redis` |
+
+  No official template uses them, and their interfaces may still change: a
+  consumed message is not acknowledged or redelivered.
+
 - `cache.FetchCached`, the builder of `GetEx`, `GetObjectEx` and `GetJsonEx`,
   takes a context:
 
@@ -150,8 +162,6 @@ changelog" below points at the ones most likely to surprise an upgrade.
 - `cache.GetEx`, `GetObjectEx` and `GetJsonEx` log a Warn entry
   (`cache: write-back failed`, with the key and the error) when storing a
   freshly built value fails. The caller still gets the value and a nil error.
-- `mq`: the package and `Queue` documentation now state that consuming is
-  destructive, with no acknowledgement or redelivery. No behaviour changed.
 - `httpz.AbortWithPanic` is the shared
   render step for a recovered panic (`WithRecover`, `logger.RecoveryLog`).
 - `httpz.AbortedError` returns the error `AbortWithJsonError` rendered, and
@@ -254,7 +264,7 @@ changelog" below points at the ones most likely to surprise an upgrade.
   runs.
 - `boot.Run`: a repeated signal still terminates a hung shutdown when the
   shutdown was started by context cancellation or by the task exiting.
-- `mq`: `StopTopic` called twice waits for the running handlers the second
+- `mq` (now in `x`): `StopTopic` called twice waits for the running handlers the second
   time too; `redis` `Subscribe` honours cancellation while waiting for the
   subscription confirmation; the memory `DeleteQueue` releases every blocked
   `Publish` and `Consume`.

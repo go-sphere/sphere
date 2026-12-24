@@ -1,7 +1,7 @@
 // Package redis is the Redis-backed cache.ByteCache driver (go-redis).
 //
 // Use [NewByteCache] with a shared *redis.Client (for example one built by
-// infra/redis.NewClient and also used by mq), or [NewByteCacheWithOptions] to
+// infra/redis.NewClient and also used by a message queue), or [NewByteCacheWithOptions] to
 // let the cache own its client. Wrap it with cache.NewJsonCache for typed
 // values and nscache to scope keys.
 //

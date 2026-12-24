@@ -24,6 +24,14 @@
 - package github.com/go-sphere/sphere/scheduler/cron: removed
 - package github.com/go-sphere/sphere/scheduler/test: removed
 
+# mq, mq/memory and mq/redis moved to github.com/go-sphere/x with unchanged
+# APIs. Only the import path changes. mq/test was the contract suite and moved
+# with them.
+- package github.com/go-sphere/sphere/mq: removed
+- package github.com/go-sphere/sphere/mq/memory: removed
+- package github.com/go-sphere/sphere/mq/redis: removed
+- package github.com/go-sphere/sphere/mq/test: removed
+
 # The read-through builder receives a context. A builder that captured its
 # caller's ctx made a WithSingleflight build fail for every waiter when that
 # caller left. Add the parameter and use it in place of the captured ctx. The
