@@ -11,8 +11,8 @@ changelog" below points at the ones most likely to surprise an upgrade.
 ### Breaking changes
 
 - `search`, `search/meilisearch`, `server/service/reverseproxy` and
-  `utils/exp/captcha` moved to the `github.com/go-sphere/x` module, with the
-  same APIs. Update the imports:
+  `utils/exp/captcha` moved to the `github.com/go-sphere/x` module. Update the
+  imports:
 
   | Before | After |
   |---|---|
@@ -20,6 +20,15 @@ changelog" below points at the ones most likely to surprise an upgrade.
   | `github.com/go-sphere/sphere/search/meilisearch` | `github.com/go-sphere/x/search/meilisearch` |
   | `github.com/go-sphere/sphere/server/service/reverseproxy` | `github.com/go-sphere/x/reverseproxy` |
   | `github.com/go-sphere/sphere/utils/exp/captcha` | `github.com/go-sphere/x/captcha` |
+
+  One signature differs: `captcha.Sender.SendCode` and `captcha.Manager.SendCode`
+  take a context first, so that a slow SMS provider can be cancelled or timed
+  out:
+
+  | Before | After |
+  |---|---|
+  | `SendCode(number string, code string) error` | `SendCode(ctx context.Context, number string, code string) error` |
+  | `manager.SendCode(number)` | `manager.SendCode(ctx, number)` |
 
   sphere no longer requires `github.com/meilisearch/meilisearch-go`.
 
