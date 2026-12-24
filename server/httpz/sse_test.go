@@ -724,6 +724,7 @@ type asyncStreamCtx struct {
 	w   io.Writer
 }
 
+func (c *asyncStreamCtx) Get(string) (any, bool) { return nil, false }
 func (c *asyncStreamCtx) Context() context.Context {
 	c.mu.Lock()
 	defer c.mu.Unlock()

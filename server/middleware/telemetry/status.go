@@ -12,12 +12,12 @@ import (
 // responseStatus reports the status the client gets, or 0 when it is outside
 // 100..599. Where a response is already committed the recorded status is
 // authoritative; otherwise an error the chain returned is rendered later by the
-// engine, so httpz.ErrorStatus (which honors httpz.SetDefaultErrorParser)
-// resolves it.
+// engine, so httpz.ErrorStatusFor (which honors httpz.WithErrorPolicy and
+// httpz.SetDefaultErrorParser) resolves it.
 func responseStatus(ctx httpx.Context, err error) int {
 	status := ctx.StatusCode()
 	if err != nil && !ctx.Committed() {
-		status = httpz.ErrorStatus(err)
+		status = httpz.ErrorStatusFor(ctx, err)
 	}
 	if status < 100 || status > 599 {
 		return 0

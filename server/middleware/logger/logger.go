@@ -96,8 +96,8 @@ func Log(lg log.BaseLogger) httpx.Middleware {
 // metrics-style label. When lg implements log.ContextLogger the entry is
 // written with InfoContext or ErrorContext using the request's context. When
 // the chain returns an error before the response is committed, the status
-// logged is the one httpz.ErrorStatus resolves, which consults a parser
-// installed with httpz.SetDefaultErrorParser.
+// logged is the one httpz.ErrorStatusFor resolves, which consults a parser
+// installed with httpz.WithErrorPolicy or httpz.SetDefaultErrorParser.
 //
 // An error that httpz.WithJson, WithText or another httpz wrapper rendered
 // itself never reaches the chain; the entry still carries it as the error attr.
@@ -174,12 +174,12 @@ func New(lg log.BaseLogger, opts ...Option) httpx.Middleware {
 // responseStatus reports the status the client will see. Where the response is
 // already committed the recorded status is authoritative: a later error is not
 // rendered over it. Otherwise an error the chain returned is rendered later by
-// the engine, so the status httpz.ErrorStatus resolves — the one
+// the engine, so the status httpz.ErrorStatusFor resolves — the one
 // httpz.AbortWithJsonError writes with the installed error parser — wins over
 // any status set but not yet written.
 func responseStatus(ctx httpx.Context, err error) int {
 	if err != nil && !ctx.Committed() {
-		return httpz.ErrorStatus(err)
+		return httpz.ErrorStatusFor(ctx, err)
 	}
 	return ctx.StatusCode()
 }

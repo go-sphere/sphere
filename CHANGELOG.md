@@ -69,6 +69,13 @@ changelog" below points at the ones most likely to surprise an upgrade.
   seek: `storage/local` and, now, `storage/kvcache`. `s3` and `qiniu` stream
   their objects and still answer with the whole object. Needs the `httpx`
   release that adds `ServeContent`.
+- `httpz.WithErrorPolicy(httpz.ErrorPolicy{Parser, Debug})`: middleware that sets
+  the error parser and debug mode for one engine or route group, instead of the
+  whole process. `httpz.ErrorStatusFor(ctx, err)` resolves a status under it, and
+  the access log and telemetry use it. `SetDefaultErrorParser`, `SetDebugMode` and
+  `ErrorStatus` are unchanged and remain the default. A request refused before
+  middleware runs (a declared body over the engine's limit) still uses the
+  process-wide settings.
 
 ### Changed
 

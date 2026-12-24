@@ -77,7 +77,7 @@ func ParseError(err error) (code int32, status int32, message string) {
 // replaces ParseError entirely; fall back to ParseError for unhandled errors.
 // The parser is process-wide and swapped atomically, so it is safe to call
 // while requests are served; it affects every later AbortWithJsonError call
-// and SSE error event.
+// and SSE error event, except where [WithErrorPolicy] sets another parser.
 func SetDefaultErrorParser(parser ErrorParser) {
 	if parser == nil {
 		return
@@ -91,7 +91,7 @@ func SetDefaultErrorParser(parser ErrorParser) {
 // Enable it only in development to include err.Error() in responses.
 // ErrorResponse.Message is the same in both modes: the error's explicit
 // user-facing message, or the generic status text. The setting is process-wide
-// and safe for concurrent use.
+// and safe for concurrent use; [WithErrorPolicy] overrides it per request.
 func SetDebugMode(enabled bool) {
 	debugMode.Store(enabled)
 }
@@ -140,7 +140,7 @@ func AbortWithJsonError(ctx httpx.Context, err error) {
 		err = fmt.Errorf("%w: %w", context.DeadlineExceeded, err)
 	}
 	ctx.Set(abortedErrorKey, err)
-	status, resp := buildErrorResponse(err)
+	status, resp := buildErrorResponse(errorPolicyOf(ctx), err)
 	_ = ctx.JSON(status, resp)
 }
 
@@ -161,13 +161,24 @@ func AbortedError(ctx httpx.Context) error {
 // ErrorStatus reports the HTTP status AbortWithJsonError writes for err: the
 // status from the parser installed with SetDefaultErrorParser (ParseError by
 // default), with values outside 100–599 replaced by 500. A nil err reports 500.
-// Middleware that logs or meters a handler error should use it so the
-// recorded status matches the response.
+// It does not see a policy installed with [WithErrorPolicy]; where the request
+// is at hand use [ErrorStatusFor].
 func ErrorStatus(err error) int {
+	return errorStatus(nil, err)
+}
+
+// ErrorStatusFor is [ErrorStatus] under the policy [WithErrorPolicy] installed
+// for ctx, if any. Middleware that logs or meters a handler error should use it
+// so the recorded status matches the response.
+func ErrorStatusFor(ctx httpx.Context, err error) int {
+	return errorStatus(errorPolicyOf(ctx), err)
+}
+
+func errorStatus(policy *ErrorPolicy, err error) int {
 	if err == nil {
 		return http.StatusInternalServerError
 	}
-	_, status, _ := (*defaultErrorParser.Load())(err)
+	_, status, _ := policy.parse(err)
 	if status < 100 || status > 599 {
 		return http.StatusInternalServerError
 	}
@@ -175,11 +186,11 @@ func ErrorStatus(err error) int {
 }
 
 // buildErrorResponse maps err to an HTTP status and the standard
-// ErrorResponse envelope using the configured parser and debug mode. It is
+// ErrorResponse envelope using policy's parser and debug mode. It is
 // shared by AbortWithJsonError and the in-stream SSE error frame so both
 // paths render errors identically.
-func buildErrorResponse(err error) (int, ErrorResponse) {
-	code, status, message := (*defaultErrorParser.Load())(err)
+func buildErrorResponse(policy *ErrorPolicy, err error) (int, ErrorResponse) {
+	code, status, message := policy.parse(err)
 	if status < 100 || status > 599 {
 		status = http.StatusInternalServerError
 	}
@@ -207,7 +218,7 @@ func buildErrorResponse(err error) (int, ErrorResponse) {
 		Code:    int(code),
 		Message: message,
 	}
-	if debugMode.Load() {
+	if policy.debug() {
 		resp.Error = err.Error()
 	}
 	return int(status), resp

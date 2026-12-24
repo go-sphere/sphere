@@ -43,7 +43,9 @@
 // statuses for the storage/storageerr sentinels. ErrorResponse.Code is 0
 // unless the error carries an application code. ErrorResponse.Message is the
 // error's user-facing message, or the generic status text when it has none.
-// The raw err.Error() is exposed only after SetDebugMode(true).
+// The raw err.Error() is exposed only after SetDebugMode(true). Both settings
+// are process-wide; [WithErrorPolicy] overrides them for one engine or route
+// group.
 //
 // # Other helpers
 //

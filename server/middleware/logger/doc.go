@@ -34,7 +34,7 @@
 // status, with the rendered error as the error attr.
 //
 // For an error the chain returns before anything is written, the logged status
-// is the one httpz.ErrorStatus resolves. That is the status the client gets
+// is the one httpz.ErrorStatusFor resolves. That is the status the client gets
 // when httpz.AbortWithJsonError is the engine's error handler (for example
 // stdx.WithErrorHandler(httpz.AbortWithJsonError)); an engine left on its own
 // default handler may answer differently.

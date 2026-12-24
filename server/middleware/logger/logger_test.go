@@ -437,6 +437,24 @@ func TestLogUsesInstalledErrorParser(t *testing.T) {
 	}
 }
 
+// TestLogUsesErrorPolicy pins that the logged status follows the policy an
+// inner httpz.WithErrorPolicy installed for the request.
+func TestLogUsesErrorPolicy(t *testing.T) {
+	rec := &recordingLogger{}
+	next := func(httpx.Context) error { return errors.New("unclassified") }
+	policy := httpz.WithErrorPolicy(httpz.ErrorPolicy{Parser: func(error) (int32, int32, string) {
+		return 0, http.StatusTeapot, "teapot"
+	}})
+
+	_ = httpxmock.Run(accessRequest(t.Context()), next, Log(rec), policy)
+	if len(rec.entries) != 1 {
+		t.Fatalf("entries = %d, want 1", len(rec.entries))
+	}
+	if got := requireAttr(t, rec.entries[0].attrs, "status").Int64(); got != http.StatusTeapot {
+		t.Fatalf("logged status = %d, want %d from the policy", got, http.StatusTeapot)
+	}
+}
+
 // recoveryEntries runs the same panicking chain through both recover entry
 // points so their shared behaviour is pinned in one place.
 var recoveryEntries = map[string]func(rec *recordingLogger, next httpx.Handler) httpx.Handler{

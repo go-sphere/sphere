@@ -127,6 +127,17 @@ func TestErrorParserIsHonored(t *testing.T) {
 	}
 }
 
+func TestErrorPolicyIsHonored(t *testing.T) {
+	p, mws := traceOnly(t)
+	mws = append(mws, httpz.WithErrorPolicy(httpz.ErrorPolicy{
+		Parser: func(error) (int32, int32, string) { return 1, 503, "x" },
+	}))
+	serve(t, mws, routes, "GET", "/boom", nil)
+	if s := only(t, p); s.attrs[keyStatusCode].AsInt64() != 503 {
+		t.Fatalf("attrs=%v, want the policy's 503", s.attrs)
+	}
+}
+
 func servePanic(t *testing.T, mws []httpx.Middleware, path string) (rec any) {
 	t.Helper()
 	defer func() { rec = recover() }()

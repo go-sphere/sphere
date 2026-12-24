@@ -114,7 +114,7 @@ func TestFinishSSE(t *testing.T) {
 		"failure, request ended": {ended, boom, ""},
 	} {
 		var buf bytes.Buffer
-		if err := finishSSE(httpx.NewSSEWriter(&buf), tc.reqCtx, tc.err); err != nil {
+		if err := finishSSE(httpx.NewSSEWriter(&buf), tc.reqCtx, nil, tc.err); err != nil {
 			t.Errorf("%s: finishSSE = %v", name, err)
 		}
 		if got := buf.String(); (tc.want == "") != (got == "") || !strings.Contains(got, tc.want) {

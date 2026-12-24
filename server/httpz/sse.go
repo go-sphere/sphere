@@ -152,6 +152,9 @@ func WithSSE[T any](prepare func(ctx httpx.Context) (SSEStream[T], error), opts 
 			return httpx.NewInternalServerError("WithSSE prepare returned a nil stream")
 		}
 		started = true
+		// Read here: the pump may run after the handler returned, when ctx is
+		// no longer valid.
+		policy := errorPolicyOf(ctx)
 
 		frames := make(chan T)
 		result := make(chan error, 1)
@@ -228,7 +231,7 @@ func WithSSE[T any](prepare func(ctx httpx.Context) (SSEStream[T], error), opts 
 		// is already committed — the point of the mode.
 		if conf.eagerCommit {
 			return serveSSE(ctx, conf, cancel, func(w *httpx.SSEWriter) error {
-				return pumpSSEEager(w, conf, reqCtx, frames, done, result, cancel)
+				return pumpSSEEager(w, conf, reqCtx, policy, frames, done, result, cancel)
 			})
 		}
 
@@ -256,7 +259,7 @@ func WithSSE[T any](prepare func(ctx httpx.Context) (SSEStream[T], error), opts 
 				return fmt.Errorf("httpz: WithSSE first message is not JSON-serializable: %w", err)
 			}
 			return serveSSE(ctx, conf, cancel, func(w *httpx.SSEWriter) error {
-				return pumpSSE(w, conf, reqCtx, first, json.RawMessage(rawFirst), frames, done, result, cancel)
+				return pumpSSE(w, conf, reqCtx, policy, first, json.RawMessage(rawFirst), frames, done, result, cancel)
 			})
 		case <-reqCtx.Done():
 			cancel(context.Cause(reqCtx))
@@ -324,6 +327,7 @@ func pumpSSE[T any](
 	w *httpx.SSEWriter,
 	conf sseOptions,
 	reqCtx context.Context,
+	policy *ErrorPolicy,
 	first T,
 	firstRaw json.RawMessage,
 	frames <-chan T,
@@ -348,7 +352,7 @@ func pumpSSE[T any](
 		// Best effort terminator: in eager-commit mode the first frame was not
 		// pre-marshaled in the gate, so an encode failure reaches pumpSSE with
 		// the stream already committed and the client still listening.
-		_, resp := buildErrorResponse(firstErr)
+		_, resp := buildErrorResponse(policy, firstErr)
 		_ = w.SendJSON(SSEEventError, resp)
 		return abort(firstErr)
 	}
@@ -364,14 +368,14 @@ func pumpSSE[T any](
 	for {
 		select {
 		case <-done:
-			return finishSSE(w, reqCtx, <-result)
+			return finishSSE(w, reqCtx, policy, <-result)
 		case msg := <-frames:
 			if err := w.SendJSON("", msg); err != nil {
 				// Best effort terminator: the failure can be an encode error
 				// with the client still listening (only a write error means it
 				// is gone), and the documented contract is a terminal "error"
 				// event. A second failure is ignored for the same reason.
-				_, resp := buildErrorResponse(err)
+				_, resp := buildErrorResponse(policy, err)
 				_ = w.SendJSON(SSEEventError, resp)
 				return abort(err)
 			}
@@ -408,6 +412,7 @@ func pumpSSEEager[T any](
 	w *httpx.SSEWriter,
 	conf sseOptions,
 	reqCtx context.Context,
+	policy *ErrorPolicy,
 	frames <-chan T,
 	done <-chan struct{},
 	result <-chan error,
@@ -434,12 +439,12 @@ func pumpSSEEager[T any](
 			// The producer finished without sending anything. Deliver its
 			// outcome as the terminal event: the response is committed, so
 			// there is no JSON status left to fall back on.
-			return finishSSE(w, reqCtx, <-result)
+			return finishSSE(w, reqCtx, policy, <-result)
 		case first := <-frames:
 			if ticker != nil {
 				ticker.Stop()
 			}
-			return pumpSSE(w, conf, reqCtx, first, nil, frames, done, result, cancel)
+			return pumpSSE(w, conf, reqCtx, policy, first, nil, frames, done, result, cancel)
 		case <-heartbeat:
 			if err := w.Comment(""); err != nil {
 				cancel(err)
@@ -462,14 +467,14 @@ func pumpSSEEager[T any](
 // When the request context has ended, the producer returned because of it and
 // the pump's select could as well have taken the reqCtx case, so the stream
 // ends the way that case does: no terminal event, no error log.
-func finishSSE(w *httpx.SSEWriter, reqCtx context.Context, err error) error {
+func finishSSE(w *httpx.SSEWriter, reqCtx context.Context, policy *ErrorPolicy, err error) error {
 	if reqCtx.Err() != nil {
 		return nil
 	}
 	if err == nil {
 		return w.SendJSON(SSEEventDone, struct{}{})
 	}
-	status, resp := buildErrorResponse(err)
+	status, resp := buildErrorResponse(policy, err)
 	if status >= http.StatusInternalServerError {
 		log.ErrorContext(reqCtx, "httpz: SSE stream failed", log.Int("status", status), log.Err(err))
 	}

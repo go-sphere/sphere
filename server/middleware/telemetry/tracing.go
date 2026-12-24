@@ -35,7 +35,7 @@ func newConfig(opts []Option) *config {
 //
 // Span status is Error only for responses of 500 and above, with the status
 // text as description; 4xx stays Unset. The status is the one the client gets
-// (see httpz.ErrorStatus). The middleware never recovers: on a panic or
+// (see httpz.ErrorStatusFor). The middleware never recovers: on a panic or
 // runtime.Goexit it marks the span as failed with error.type "panic", ends it,
 // and lets the panic continue. Register it outermost, before [NewMetrics],
 // requestid and logger middleware.
