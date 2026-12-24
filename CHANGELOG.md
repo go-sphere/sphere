@@ -49,8 +49,55 @@ changelog" below points at the ones most likely to surprise an upgrade.
   of the captured ctx. A shared build has no deadline, so put a timeout on ctx if
   the work can hang.
 
+- `task.Group.Start` only starts and reports; `Group.Stop` is the only teardown.
+
+  | | Before | After |
+  |---|---|---|
+  | A task fails | `Start` stops the others, then returns | `Start` returns at once; call `Stop` |
+  | Every task has returned | `Start` stops them, then returns | `Start` returns; call `Stop` |
+  | `Start`'s ctx ends | the tasks are cancelled and stopped; nil for `Canceled` | `Start` returns `ctx.Err()`; the tasks run until `Stop` |
+  | Errors | returned by `Start` and again by `Stop` | each returned once |
+
+  Two owners of the teardown meant that after a task failed, `boot.Run` learned
+  of it only when the group had finished stopping: `WithShutdownTimeout` did not
+  apply, the before-stop hooks ran on stopped servers, and one task that never
+  returned kept the process alive for good. Programs that use `boot.Run` need no
+  change. Code that runs a `Group` or an `Application` itself must call `Stop`
+  after `Start`, or use `boot.Run`, also for one-shot jobs.
+
+- `task.WithCleanupTimeout` is removed. The ctx of `Group.Stop` is the only
+  bound; with `boot.Run`, set `boot.WithShutdownTimeout`, which is no longer
+  capped at 30 seconds.
+
+- A task's `Start` context is cancelled after its `Stop` has returned, no longer
+  before, so that work in flight can drain. A `Stop` that waits for a `Start`
+  which only watches its context now waits until the shutdown timeout: make
+  `Stop` end `Start` (close a channel, cancel a context of your own), or do not
+  wait, because the runner does.
+
+- `task.Manager` moved to the `github.com/go-sphere/x` module:
+
+  | Before | After |
+  |---|---|
+  | `github.com/go-sphere/sphere/core/task` | `github.com/go-sphere/x/taskmanager` |
+  | `task.NewManager`, `task.WithManagerCleanupTimeout` | `taskmanager.NewManager`, `taskmanager.WithManagerCleanupTimeout` |
+  | `task.ErrTaskAlreadyExists`, `task.ErrTaskNotFound` | `taskmanager.ErrTaskAlreadyExists`, `taskmanager.ErrTaskNotFound` |
+
+- `core/task/multierr` and `core/task/scripttask` are removed. Use
+  `errors.Join`, and `tasktest.Fake` with `StartFunc` and `StopFunc`.
+
+- `boot.WithShutdownTimeout` defaults to 10 seconds instead of 30. It is spent
+  up to twice, by the before-stop hooks and by `Stop`, so the old default could
+  outlast the 30 seconds Kubernetes waits before it kills a pod. Set it if your
+  service needs longer to drain.
+
 ### Added
 
+- `task.Group` logs a warning that names the tasks when a stage has kept later
+  stages from starting for ten seconds, as a server or worker in an early stage
+  does.
+- `tasktest.AssertLifecycleContract` also checks a `Start` that comes after
+  `Stop`, and a `Stop` after `Start` has returned.
 - `boot.RunContext`: `Run` with a parent context. Cancelling it requests the
   same graceful shutdown as a signal (before-stop hooks, `Stop` under the
   shutdown budget, after-stop hooks) and returns nil when that is clean. The
@@ -133,10 +180,15 @@ changelog" below points at the ones most likely to surprise an upgrade.
   refused. `StdioBackend` stack traces start at the call site. Entries below the
   minimum level no longer run the context extractor or merge context attrs.
   `zapx/BENCHMARK.md` is removed.
-- `task.Group` and `Manager` report a nested group's failure once, and stages
-  that stop after the shared budget is spent share one 2s fallback. `boot` drops
-  its unreachable before-build and after-build-failure hooks, and `RunContext`
-  treats a context that ends during a before-start hook as a cancellation.
+- `task.Group`: a stage is stopped only once every `Start` of the stage after it
+  has returned, not just its `Stop`. A stage that comes up when the shutdown
+  timeout is spent, or has less than two seconds left, shares two seconds with
+  the ones before it, and the after-stop hooks get at least two as well; with
+  time left on the clock they used to get only that. The error for tasks that did
+  not stop in time reads `stop timed out: <tasks>`.
+- `boot` drops its unreachable before-build and after-build-failure hooks, and
+  `RunContext` treats a context that ends during a before-start hook as a
+  cancellation. `Run`'s error lists a task's failure first.
 - `online`: a `Start` that returns because its context ended also stops the
   middleware from recording. `docs`: the served Swagger document drops
   `schemes`. `httpz.StopServer` warns about a forced stop only when the drain
@@ -159,9 +211,12 @@ changelog" below points at the ones most likely to surprise an upgrade.
 - `docs`: with several targets the Swagger UIs no longer take over each
   other's assets and redirects, and the upstream's CORS headers no longer add a
   second `Access-Control-Allow-Origin` to the wrapper's.
+- `boot.Run` returns within the shutdown timeout, and runs the before-stop hooks
+  while the other tasks still serve, when a task fails. It used to wait up to 30
+  seconds, or for good if another task did not stop.
 - `task.Group`: a Group nested in another receives the enclosing Stop's
   deadline deterministically; it used to lose it to a race in about a quarter of
-  runs. The "cleanup timed out" error wraps `context.DeadlineExceeded`.
+  runs.
 - `boot.Run`: a repeated signal still terminates a hung shutdown when the
   shutdown was started by context cancellation or by the task exiting.
 - `mq`: `StopTopic` called twice waits for the running handlers the second

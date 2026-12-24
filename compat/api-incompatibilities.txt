@@ -32,3 +32,22 @@
 - ./cache.GetEx: changed from func[T any](context.Context, ExpirableCache[T], string, FetchCached[T], ...Option) (T, bool, error) to func[T any](context.Context, ExpirableCache[T], string, FetchCached[T], ...Option) (T, bool, error)
 - ./cache.GetJsonEx: changed from func[T any](context.Context, ExpirableByteCache, string, FetchCached[T], ...Option) (T, bool, error) to func[T any](context.Context, ExpirableByteCache, string, FetchCached[T], ...Option) (T, bool, error)
 - ./cache.GetObjectEx: changed from func[T any](context.Context, ExpirableByteCache, github.com/go-sphere/confstore/codec.Decoder, github.com/go-sphere/confstore/codec.Encoder, string, FetchCached[T], ...Option) (T, bool, error) to func[T any](context.Context, ExpirableByteCache, github.com/go-sphere/confstore/codec.Decoder, github.com/go-sphere/confstore/codec.Encoder, string, FetchCached[T], ...Option) (T, bool, error)
+
+# task.Manager moved to github.com/go-sphere/x/taskmanager. The import path and
+# the package name change, and Start's context is now cancelled after the task's
+# Stop. See compat/behavior-changes.md.
+- ./core/task.ErrTaskAlreadyExists: removed
+- ./core/task.ErrTaskNotFound: removed
+- ./core/task.Manager: removed
+- ./core/task.ManagerOption: removed
+- ./core/task.NewManager: removed
+- ./core/task.WithManagerCleanupTimeout: removed
+
+# Group.Start no longer tears the group down, so there is no teardown for this
+# option to bound: the context given to Group.Stop, which boot.Run sets from
+# WithShutdownTimeout, is the only bound.
+- ./core/task.WithCleanupTimeout: removed
+
+# multierr is replaced by errors.Join, scripttask by tasktest.Fake.
+- package github.com/go-sphere/sphere/core/task/multierr: removed
+- package github.com/go-sphere/sphere/core/task/scripttask: removed

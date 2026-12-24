@@ -1,1061 +1,827 @@
-package task
+package task_test
 
 import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
-	"github.com/go-sphere/sphere/core/task/scripttask"
+	"github.com/go-sphere/sphere/core/task"
+	"github.com/go-sphere/sphere/core/task/tasktest"
+	"github.com/go-sphere/sphere/log"
 )
 
-// TestGroupStopBeforeStart pins the contract that a Stop arriving before Start
-// is recorded rather than dropped: Stop is the only way to shut a group down and
-// stopReqCh does not exist until Start creates it, so an ignored early Stop
-// would leave the group running with no way to stop it. Members that never
-// started receive neither Start nor Stop.
+// The tests run in a synctest bubble: time is virtual, so the durations below
+// are exact and cost nothing.
+
+// timeline records what happened and when, relative to its creation.
+type timeline struct {
+	start  time.Time
+	mu     sync.Mutex
+	events []string
+}
+
+func newTimeline() *timeline { return &timeline{start: time.Now()} }
+
+func (l *timeline) add(event string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.events = append(l.events, fmt.Sprintf("%v %s", time.Since(l.start), event))
+}
+
+func (l *timeline) want(t *testing.T, want ...string) {
+	t.Helper()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if !slices.Equal(l.events, want) {
+		t.Errorf("timeline:\n  got  %q\n  want %q", l.events, want)
+	}
+}
+
+// start runs g.Start in the background and returns its result channel once
+// every task that can start has done so.
+func start(ctx context.Context, g *task.Group) <-chan error {
+	done := make(chan error, 1)
+	go func() { done <- g.Start(ctx) }()
+	synctest.Wait()
+	return done
+}
+
+func requireBlocked(t *testing.T, done <-chan error) {
+	t.Helper()
+	synctest.Wait()
+	select {
+	case err := <-done:
+		t.Fatalf("Start returned %v, want it to block", err)
+	default:
+	}
+}
+
+func timeoutCtx(t *testing.T, d time.Duration) context.Context {
+	ctx, cancel := context.WithTimeout(context.Background(), d)
+	t.Cleanup(cancel)
+	return ctx
+}
+
+// server is a task whose Start only returns after Stop, which takes drain.
+func server(id string, drain time.Duration) *tasktest.Fake {
+	f := tasktest.NewFake(id)
+	f.Mode = tasktest.ModeServer
+	f.StopFunc = func(context.Context) error {
+		time.Sleep(drain)
+		return nil
+	}
+	return f
+}
+
+// setup is a task whose Start returns at once.
+func setup(id string) *tasktest.Fake {
+	f := tasktest.NewFake(id)
+	f.Mode = tasktest.ModeOneshot
+	return f
+}
+
+func TestStagedGroupStartsInOrder(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		l := newTimeline()
+		slow := func(id string, d time.Duration) task.Task {
+			return task.NewFunc(id, func(context.Context) error {
+				time.Sleep(d)
+				l.add(id)
+				return nil
+			}, nil)
+		}
+		g := task.NewStagedGroup(
+			[]task.Task{slow("a", time.Second), slow("b", 2*time.Second)},
+			[]task.Task{slow("c", time.Second)},
+		)
+		if err := g.Start(t.Context()); err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+		l.want(t, "1s a", "2s b", "3s c")
+	})
+}
+
+// A stage is only torn down once the tasks after it have fully ended, their
+// Start included: a worker may still use the database after its Stop returned.
+func TestStagedGroupStopsStageAfterLaterStartsReturned(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		l := newTimeline()
+		db := task.NewFunc("db", nil, func(context.Context) error {
+			l.add("db closed")
+			return nil
+		})
+		worker := task.NewFunc("worker", func(ctx context.Context) error {
+			<-ctx.Done()
+			time.Sleep(3 * time.Second) // finishes the item it is working on
+			l.add("worker done")
+			return nil
+		}, nil)
+		g := task.NewStagedGroup([]task.Task{db}, []task.Task{worker})
+		done := start(t.Context(), g)
+		if err := g.Stop(t.Context()); err != nil {
+			t.Fatalf("Stop: %v", err)
+		}
+		if err := <-done; err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+		l.want(t, "3s worker done", "3s db closed")
+	})
+}
+
+// Start's ctx outlives the task's own Stop, and an earlier stage keeps its ctx
+// until the later ones are done.
+func TestGroupCancelsStartCtxAfterStop(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		l := newTimeline()
+		watch := func(id string, block bool, drain time.Duration) task.Task {
+			return task.NewFunc(id, func(ctx context.Context) error {
+				context.AfterFunc(ctx, func() { l.add(id + " ctx cancelled") })
+				if block {
+					<-ctx.Done()
+				}
+				return nil
+			}, func(context.Context) error {
+				time.Sleep(drain)
+				l.add(id + " stopped")
+				return nil
+			})
+		}
+		g := task.NewStagedGroup(
+			[]task.Task{watch("early", false, time.Second)},
+			[]task.Task{watch("last", true, 4*time.Second)},
+		)
+		done := start(t.Context(), g)
+		if err := g.Stop(t.Context()); err != nil {
+			t.Fatalf("Stop: %v", err)
+		}
+		<-done
+		synctest.Wait()
+		l.want(t, "4s last stopped", "4s last ctx cancelled", "5s early stopped", "5s early ctx cancelled")
+	})
+}
+
+// A failure is reported at once, while the other tasks are still running, so
+// that the caller decides how they are shut down. Stop does not repeat it.
+func TestGroupStartReportsFailureWithoutStopping(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		boom := errors.New("boom")
+		bad := tasktest.NewFake("bad")
+		bad.StartFunc = func(context.Context) error {
+			time.Sleep(time.Second)
+			return boom
+		}
+		srv := server("http", 0)
+		g := task.NewGroup(srv, bad)
+
+		begin := time.Now()
+		if err := g.Start(t.Context()); !errors.Is(err, boom) || err.Error() != "bad: boom" {
+			t.Fatalf("Start = %v, want bad: boom", err)
+		}
+		if took := time.Since(begin); took != time.Second {
+			t.Errorf("Start returned after %v, want 1s", took)
+		}
+		synctest.Wait()
+		if srv.IsStopped() || bad.IsStopped() {
+			t.Error("Start stopped a task")
+		}
+		if err := g.Stop(t.Context()); err != nil {
+			t.Errorf("Stop = %v, want nil: Start has reported the failure", err)
+		}
+		if srv.StopCount() != 1 || bad.StopCount() != 1 {
+			t.Errorf("Stop counts = %d, %d, want 1, 1", srv.StopCount(), bad.StopCount())
+		}
+	})
+}
+
+func TestStagedGroupFailureKeepsLaterStagesFromStarting(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		boom := errors.New("boom")
+		first, bad, never := setup("first"), setup("bad"), setup("never")
+		bad.StartErr = boom
+		g := task.NewStagedGroup([]task.Task{first}, []task.Task{bad}, []task.Task{never})
+		if err := g.Start(t.Context()); !errors.Is(err, boom) {
+			t.Fatalf("Start = %v, want %v", err, boom)
+		}
+		if err := g.Stop(t.Context()); err != nil {
+			t.Fatalf("Stop: %v", err)
+		}
+		if first.StopCount() != 1 || bad.StopCount() != 1 {
+			t.Errorf("Stop counts of started tasks = %d, %d, want 1, 1", first.StopCount(), bad.StopCount())
+		}
+		if never.IsStarted() || never.IsStopped() {
+			t.Error("a stage that never started was started or stopped")
+		}
+	})
+}
+
+func TestGroupCompletion(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		jobs := []*tasktest.Fake{setup("a"), setup("b")}
+		jobs[1].StopErr = errors.New("cleanup failed")
+		g := task.NewStagedGroup([]task.Task{jobs[0]}, []task.Task{jobs[1]})
+		if err := g.Start(t.Context()); err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+		if g.IsStopped() || jobs[0].IsStopped() || jobs[1].IsStopped() {
+			t.Error("Start stopped the tasks")
+		}
+		if err := g.Stop(t.Context()); !errors.Is(err, jobs[1].StopErr) {
+			t.Errorf("Stop = %v, want %v", err, jobs[1].StopErr)
+		}
+		if jobs[0].StopCount() != 1 || jobs[1].StopCount() != 1 {
+			t.Error("a finished task was not stopped once")
+		}
+	})
+}
+
+// One task returning nil leaves the others running.
+func TestGroupKeepsRunningWhenOneTaskCompletes(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		g := task.NewGroup(setup("job"), server("http", 0))
+		done := start(t.Context(), g)
+		requireBlocked(t, done)
+		if err := g.Stop(t.Context()); err != nil {
+			t.Fatalf("Stop: %v", err)
+		}
+		if err := <-done; err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+	})
+}
+
+func TestGroupLifecycleState(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		g := task.NewGroup(server("http", 0))
+		if g.IsStarted() || g.IsStopped() {
+			t.Error("a new group is started or stopped")
+		}
+		done := start(t.Context(), g)
+		if !g.IsStarted() || g.IsStopped() {
+			t.Error("a running group is not started, or stopped")
+		}
+		if err := g.Start(t.Context()); !errors.Is(err, task.ErrGroupAlreadyStarted) {
+			t.Errorf("second Start = %v, want ErrGroupAlreadyStarted", err)
+		}
+		if err := g.Stop(t.Context()); err != nil {
+			t.Fatalf("Stop: %v", err)
+		}
+		<-done
+		if !g.IsStarted() || !g.IsStopped() {
+			t.Error("a stopped group is not started and stopped")
+		}
+		if err := g.Start(t.Context()); !errors.Is(err, task.ErrGroupAlreadyStopped) {
+			t.Errorf("Start after Stop = %v, want ErrGroupAlreadyStopped", err)
+		}
+	})
+}
+
 func TestGroupStopBeforeStart(t *testing.T) {
-	worker := scripttask.NewScriptTask("worker", nil, nil)
-	group := NewGroup(worker)
-
-	if err := group.Stop(context.Background()); err != nil {
-		t.Fatalf("expected stop before start to succeed, got %v", err)
-	}
-
-	startErrCh := make(chan error, 1)
-	go func() {
-		startErrCh <- group.Start(context.Background())
-	}()
-
-	if err := waitError(t, startErrCh, "group start result"); err != nil {
-		t.Fatalf("expected nil start result after pending stop, got %v", err)
-	}
-	if worker.IsStarted() {
-		t.Fatal("pending stop must not start members")
-	}
-	if worker.IsStopped() {
-		t.Fatal("pending stop must not stop members that never started")
-	}
-	if !group.IsStopped() {
-		t.Fatal("expected group to be stopped after honouring the pending stop")
-	}
-}
-
-func TestGroupStartOnCanceledContextDoesNotStartMembers(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	worker := scripttask.NewScriptTask("worker", nil, nil)
-	if err := NewGroup(worker).Start(ctx); err != nil {
-		t.Fatalf("start: %v", err)
-	}
-	if worker.IsStarted() || worker.IsStopped() {
-		t.Fatal("canceled parent must not start members")
-	}
-}
-
-func TestGroupStopAfterStart(t *testing.T) {
-	worker := scripttask.NewScriptTask("worker", nil, nil)
-	group := NewGroup(worker)
-
-	startErrCh := make(chan error, 1)
-	go func() {
-		startErrCh <- group.Start(context.Background())
-	}()
-
-	waitSignal(t, worker.Started(), "worker started")
-
-	if err := group.Stop(context.Background()); err != nil {
-		t.Fatalf("expected stop to succeed after start, got %v", err)
-	}
-
-	if err := waitError(t, startErrCh, "group start result"); err != nil {
-		t.Fatalf("expected nil start result after graceful stop, got %v", err)
-	}
-}
-
-func TestGroupTaskErrorFailFast(t *testing.T) {
-	expectedErr := errors.New("start failed")
-	failing := scripttask.NewScriptTask("failing", func(context.Context) error {
-		return expectedErr
-	}, nil)
-	workerA := scripttask.NewScriptTask("worker-a", nil, nil)
-	workerB := scripttask.NewScriptTask("worker-b", nil, nil)
-
-	group := NewGroup(workerA, workerB, failing)
-
-	err := group.Start(context.Background())
-	if !errors.Is(err, expectedErr) {
-		t.Fatalf("expected start error %v, got %v", expectedErr, err)
-	}
-
-	waitSignal(t, workerA.Stopped(), "worker-a stopped")
-	waitSignal(t, workerB.Stopped(), "worker-b stopped")
-	waitSignal(t, failing.Stopped(), "failing stopped")
-}
-
-func TestGroupCleanupTimeoutOption(t *testing.T) {
-	expectedErr := errors.New("boom")
-	failing := scripttask.NewScriptTask("failing", func(context.Context) error {
-		return expectedErr
-	}, nil)
-	blockingStop := scripttask.NewScriptTask("blocking-stop", nil, func(ctx context.Context) error {
-		<-ctx.Done()
-		return ctx.Err()
+	synctest.Test(t, func(t *testing.T) {
+		f := server("http", 0)
+		g := task.NewGroup(f)
+		if err := g.Stop(t.Context()); err != nil {
+			t.Fatalf("Stop: %v", err)
+		}
+		if err := g.Start(t.Context()); err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+		if f.IsStarted() || f.IsStopped() {
+			t.Error("a task was started or stopped")
+		}
 	})
-
-	group := NewGroupWithOptions(
-		[]Task{blockingStop, failing},
-		WithCleanupTimeout(40*time.Millisecond),
-	)
-
-	err := group.Start(context.Background())
-	if !errors.Is(err, expectedErr) {
-		t.Fatalf("expected start error %v, got %v", expectedErr, err)
-	}
-	if !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("expected auto stop timeout in result, got %v", err)
-	}
-	if !strings.Contains(err.Error(), "blocking-stop") {
-		t.Fatalf("cleanup timeout should name the stuck task, got %v", err)
-	}
 }
 
-func TestGroupTaskPanicFailFast(t *testing.T) {
-	panicTask := scripttask.NewScriptTask("panic", func(context.Context) error {
-		panic("panic for test")
-	}, nil)
-	worker := scripttask.NewScriptTask("worker", nil, nil)
-
-	group := NewGroup(worker, panicTask)
-	err := group.Start(context.Background())
-	if err == nil {
-		t.Fatal("expected panic-derived error, got nil")
-	}
-	if !strings.Contains(err.Error(), "panic") {
-		t.Fatalf("expected panic details in error, got %v", err)
-	}
-
-	waitSignal(t, worker.Stopped(), "worker stopped")
-	waitSignal(t, panicTask.Stopped(), "panic task stopped")
-}
-
-func TestGroupManualStopGraceful(t *testing.T) {
-	releaseStop := make(chan struct{})
-	worker := scripttask.NewScriptTask("worker", nil, func(context.Context) error {
-		<-releaseStop
-		return nil
+func TestStagedGroupStopDuringEarlyStage(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		early, last := tasktest.NewFake("early"), server("last", 0)
+		g := task.NewStagedGroup([]task.Task{early}, []task.Task{last})
+		done := start(t.Context(), g)
+		if err := g.Stop(t.Context()); err != nil {
+			t.Fatalf("Stop: %v", err)
+		}
+		if err := <-done; err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+		if last.IsStarted() || last.IsStopped() {
+			t.Error("the last stage was started or stopped")
+		}
 	})
-
-	group := NewGroup(worker)
-	startErrCh := make(chan error, 1)
-	go func() {
-		startErrCh <- group.Start(context.Background())
-	}()
-
-	waitSignal(t, worker.Started(), "worker started")
-
-	stopErrCh := make(chan error, 1)
-	go func() {
-		stopErrCh <- group.Stop(context.Background())
-	}()
-
-	select {
-	case err := <-stopErrCh:
-		t.Fatalf("stop returned before cleanup release: %v", err)
-	case <-time.After(80 * time.Millisecond):
-	}
-
-	close(releaseStop)
-
-	if err := waitError(t, stopErrCh, "manual stop result"); err != nil {
-		t.Fatalf("expected manual stop success, got %v", err)
-	}
-	if err := waitError(t, startErrCh, "group start after manual stop"); err != nil {
-		t.Fatalf("expected start to return nil after manual stop, got %v", err)
-	}
 }
 
-func TestGroupManualStopIncludesTaskError(t *testing.T) {
-	expectedErr := errors.New("worker failed during manual stop")
-	releaseStart := make(chan struct{})
-	var releaseOnce sync.Once
-	worker := scripttask.NewScriptTask("worker", func(context.Context) error {
-		<-releaseStart
-		return expectedErr
-	}, func(context.Context) error {
-		releaseOnce.Do(func() {
-			close(releaseStart)
+// The end of Start's ctx ends Start, not the tasks: they drain under Stop.
+func TestGroupStartContextEnds(t *testing.T) {
+	tests := []struct {
+		name string
+		ctx  func() (context.Context, context.CancelFunc)
+		want error
+	}{
+		{"cancelled", func() (context.Context, context.CancelFunc) {
+			ctx, cancel := context.WithCancel(context.Background())
+			time.AfterFunc(time.Second, cancel)
+			return ctx, cancel
+		}, context.Canceled},
+		{"deadline", func() (context.Context, context.CancelFunc) {
+			return context.WithTimeout(context.Background(), time.Second)
+		}, context.DeadlineExceeded},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				type key struct{}
+				ctx, cancel := tt.ctx()
+				defer cancel()
+				loop := tasktest.NewFake("loop")
+				var value any
+				loop.StartFunc = func(ctx context.Context) error {
+					value = ctx.Value(key{})
+					<-ctx.Done()
+					return ctx.Err()
+				}
+				g := task.NewGroup(loop)
+				if err := g.Start(context.WithValue(ctx, key{}, "v")); !errors.Is(err, tt.want) {
+					t.Fatalf("Start = %v, want %v", err, tt.want)
+				}
+				synctest.Wait()
+				select {
+				case <-loop.Returned():
+					t.Error("the end of Start's ctx reached the task")
+				default:
+				}
+				if err := g.Stop(context.Background()); err != nil {
+					t.Errorf("Stop: %v", err)
+				}
+				if value != "v" {
+					t.Errorf("task ctx value = %v, want v", value)
+				}
+			})
 		})
-		return nil
-	})
-
-	group := NewGroup(worker)
-	startErrCh := make(chan error, 1)
-	go func() {
-		startErrCh <- group.Start(context.Background())
-	}()
-
-	waitSignal(t, worker.Started(), "worker started")
-
-	if err := group.Stop(context.Background()); !errors.Is(err, expectedErr) {
-		t.Fatalf("expected manual stop to include task error %v, got %v", expectedErr, err)
-	}
-	if err := waitError(t, startErrCh, "group start after manual stop"); !errors.Is(err, expectedErr) {
-		t.Fatalf("expected start result to include task error %v, got %v", expectedErr, err)
 	}
 }
 
-func TestGroupParentCancelGraceful(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	worker := scripttask.NewScriptTask("worker", nil, nil)
-	group := NewGroup(worker)
-
-	startErrCh := make(chan error, 1)
-	go func() {
-		startErrCh <- group.Start(ctx)
-	}()
-
-	waitSignal(t, worker.Started(), "worker started")
+func TestGroupStartOnEndedContext(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-
-	if err := waitError(t, startErrCh, "group start after parent cancel"); err != nil {
-		t.Fatalf("expected nil after parent cancel, got %v", err)
+	f := setup("job")
+	g := task.NewGroup(f)
+	if err := g.Start(ctx); !errors.Is(err, context.Canceled) {
+		t.Errorf("Start = %v, want context.Canceled", err)
 	}
-	waitSignal(t, worker.Stopped(), "worker stopped")
+	// Stop waits for every task that was started.
+	if err := g.Stop(t.Context()); err != nil {
+		t.Errorf("Stop: %v", err)
+	}
+	if f.IsStarted() || f.IsStopped() {
+		t.Error("a task was started or stopped")
+	}
 }
 
-func TestGroupParentCancelIncludesTaskError(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	expectedErr := errors.New("worker failed during parent cancel")
-	releaseStart := make(chan struct{})
-	var releaseOnce sync.Once
-	worker := scripttask.NewScriptTask("worker", func(context.Context) error {
-		<-releaseStart
-		return expectedErr
-	}, func(context.Context) error {
-		releaseOnce.Do(func() {
-			close(releaseStart)
+// A Start that ends because of Stop returns after the teardown, so nothing is
+// running any more when both have returned.
+func TestGroupStartReturnsAfterTeardown(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		db := setup("db")
+		db.StopFunc = func(context.Context) error {
+			time.Sleep(3 * time.Second)
+			return nil
+		}
+		g := task.NewStagedGroup([]task.Task{db}, []task.Task{server("http", time.Second)})
+		done := start(t.Context(), g)
+		begin := time.Now()
+		go func() { _ = g.Stop(context.Background()) }()
+		if err := <-done; err != nil {
+			t.Errorf("Start: %v", err)
+		}
+		if took := time.Since(begin); took != 4*time.Second || !g.IsStopped() {
+			t.Errorf("Start returned after %v, stopped = %v; want 4s, true", took, g.IsStopped())
+		}
+	})
+}
+
+func TestGroupNilContext(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var ctx context.Context
+		g := task.NewGroup(server("http", 0))
+		done := start(ctx, g)
+		if err := g.Stop(ctx); err != nil {
+			t.Fatalf("Stop: %v", err)
+		}
+		if err := <-done; err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+	})
+}
+
+// Only the cancellation that the teardown causes is dropped.
+func TestGroupCanceledErrors(t *testing.T) {
+	wrapped := fmt.Errorf("upstream: %w", context.Canceled)
+
+	t.Run("while running is a failure", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			f := setup("client")
+			f.StartErr = wrapped
+			g := task.NewGroup(f, server("http", 0))
+			if err := g.Start(t.Context()); !errors.Is(err, wrapped) {
+				t.Errorf("Start = %v, want %v", err, wrapped)
+			}
+			if err := g.Stop(t.Context()); err != nil {
+				t.Errorf("Stop: %v", err)
+			}
 		})
-		return nil
 	})
-	group := NewGroup(worker)
-
-	startErrCh := make(chan error, 1)
-	go func() {
-		startErrCh <- group.Start(ctx)
-	}()
-
-	waitSignal(t, worker.Started(), "worker started")
-	cancel()
-
-	if err := waitError(t, startErrCh, "group start after parent cancel"); !errors.Is(err, expectedErr) {
-		t.Fatalf("expected parent cancel to include task error %v, got %v", expectedErr, err)
-	}
-	waitSignal(t, worker.Stopped(), "worker stopped")
-}
-
-func TestGroupStartNilContinue(t *testing.T) {
-	oneShot := scripttask.NewScriptTask("oneshot", func(context.Context) error {
-		return nil
-	}, nil)
-	worker := scripttask.NewScriptTask("worker", nil, nil)
-
-	group := NewGroup(oneShot, worker)
-	startErrCh := make(chan error, 1)
-	go func() {
-		startErrCh <- group.Start(context.Background())
-	}()
-
-	waitSignal(t, oneShot.Started(), "oneshot started")
-	waitSignal(t, worker.Started(), "worker started")
-
-	select {
-	case err := <-startErrCh:
-		t.Fatalf("group exited early after Start(nil): %v", err)
-	case <-time.After(80 * time.Millisecond):
-	}
-
-	if err := group.Stop(context.Background()); err != nil {
-		t.Fatalf("manual stop failed: %v", err)
-	}
-	if err := waitError(t, startErrCh, "group result after stop"); err != nil {
-		t.Fatalf("expected nil start result after stop, got %v", err)
-	}
-	waitSignal(t, oneShot.Stopped(), "oneshot stopped")
-	waitSignal(t, worker.Stopped(), "worker stopped")
-}
-
-func TestGroupSingleUse(t *testing.T) {
-	worker := scripttask.NewScriptTask("worker", nil, nil)
-	group := NewGroup(worker)
-
-	startErrCh := make(chan error, 1)
-	go func() {
-		startErrCh <- group.Start(context.Background())
-	}()
-
-	waitSignal(t, worker.Started(), "worker started")
-
-	if err := group.Stop(context.Background()); err != nil {
-		t.Fatalf("stop failed: %v", err)
-	}
-	if err := waitError(t, startErrCh, "first start result"); err != nil {
-		t.Fatalf("expected nil first start result, got %v", err)
-	}
-
-	if err := group.Start(context.Background()); !errors.Is(err, ErrGroupAlreadyStopped) {
-		t.Fatalf("expected ErrGroupAlreadyStopped, got %v", err)
-	}
-}
-
-func TestGroupStartTwiceWhileRunning(t *testing.T) {
-	worker := scripttask.NewScriptTask("worker", nil, nil)
-	group := NewGroup(worker)
-
-	firstStartErr := make(chan error, 1)
-	go func() {
-		firstStartErr <- group.Start(context.Background())
-	}()
-
-	waitSignal(t, worker.Started(), "worker started")
-
-	if err := group.Start(context.Background()); !errors.Is(err, ErrGroupAlreadyStarted) {
-		t.Fatalf("expected ErrGroupAlreadyStarted, got %v", err)
-	}
-
-	if err := group.Stop(context.Background()); err != nil {
-		t.Fatalf("stop failed: %v", err)
-	}
-	if err := waitError(t, firstStartErr, "first start result"); err != nil {
-		t.Fatalf("expected nil first start result, got %v", err)
-	}
-}
-
-func TestGroupStopContextTimeout(t *testing.T) {
-	stopDelay := 180 * time.Millisecond
-	worker := scripttask.NewScriptTask("worker", nil, func(context.Context) error {
-		time.Sleep(stopDelay)
-		return nil
+	t.Run("during the teardown is not", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			// The task's own Stop ends it, before the group cancels its ctx.
+			f := server("client", time.Second)
+			f.StartErr = wrapped
+			g := task.NewGroup(f)
+			done := start(t.Context(), g)
+			if err := errors.Join(g.Stop(t.Context()), <-done); err != nil {
+				t.Errorf("err = %v, want nil", err)
+			}
+		})
 	})
-	group := NewGroup(worker)
-
-	startErrCh := make(chan error, 1)
-	go func() {
-		startErrCh <- group.Start(context.Background())
-	}()
-
-	waitSignal(t, worker.Started(), "worker started")
-
-	stopCtx, cancel := context.WithTimeout(context.Background(), 40*time.Millisecond)
-	defer cancel()
-
-	begin := time.Now()
-	err := group.Stop(stopCtx)
-	if !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("expected stop timeout, got %v", err)
-	}
-	if elapsed := time.Since(begin); elapsed > stopDelay {
-		t.Fatalf("stop should return on caller timeout, elapsed=%s", elapsed)
-	}
-
-	startErr := waitError(t, startErrCh, "group result after timed stop")
-	if startErr == nil {
-		t.Fatal("expected cleanup timeout once the Stop ctx also bounds member Stop")
-	}
-	if !strings.Contains(startErr.Error(), "still stopping") {
-		t.Fatalf("start result = %v, want cleanup timeout naming the worker", startErr)
-	}
-	waitSignal(t, worker.Stopped(), "worker stopped")
+	t.Run("in a panic always is", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			g := task.NewGroup(task.NewFunc("p", func(ctx context.Context) error {
+				<-ctx.Done()
+				panic(ctx.Err())
+			}, nil))
+			start(t.Context(), g)
+			err := g.Stop(t.Context())
+			if !errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), "p panic: ") {
+				t.Errorf("Stop = %v, want the panic", err)
+			}
+		})
+	})
 }
 
-func TestGroupStopContextBoundsMemberStop(t *testing.T) {
-	worker := scripttask.NewScriptTask("worker", nil, func(ctx context.Context) error {
-		<-ctx.Done()
-		return ctx.Err()
+func TestGroupReportsPanics(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		boom := errors.New("boom")
+		g := task.NewGroup(task.NewFunc("p",
+			func(context.Context) error { panic(boom) },
+			func(context.Context) error { panic("stop") },
+		))
+		if err := g.Start(t.Context()); !errors.Is(err, boom) {
+			t.Errorf("Start = %v, want the panic value", err)
+		}
+		if err := g.Stop(t.Context()); err == nil || err.Error() != "p panic: stop" {
+			t.Errorf("Stop = %v, want p panic: stop", err)
+		}
 	})
-	group := NewGroup(worker)
+}
 
-	startErrCh := make(chan error, 1)
-	go func() {
-		startErrCh <- group.Start(context.Background())
-	}()
-	waitSignal(t, worker.Started(), "worker started")
+// A failure that Start could not return, because it had returned already or
+// because Stop came first, is returned by Stop, next to the Stop errors.
+func TestGroupStopReportsLateStartFailure(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		late, stopErr := errors.New("late"), errors.New("stop failed")
+		f := server("http", 0)
+		f.StartErr = late
+		f.StopFunc = func(context.Context) error { return stopErr }
+		g := task.NewGroup(f)
+		done := start(t.Context(), g)
+		if err := g.Stop(t.Context()); !errors.Is(err, late) || !errors.Is(err, stopErr) {
+			t.Errorf("Stop = %v, want both errors", err)
+		}
+		if err := <-done; err != nil {
+			t.Errorf("Start = %v, want nil", err)
+		}
+	})
+}
 
-	stopCtx, cancel := context.WithTimeout(context.Background(), 40*time.Millisecond)
-	defer cancel()
-	begin := time.Now()
-	err := group.Stop(stopCtx)
-	elapsed := time.Since(begin)
-	if elapsed > 200*time.Millisecond {
-		t.Fatalf("member Stop should honour caller deadline, elapsed=%s", elapsed)
+// A task that honours the Stop ctx is reported and waited for; one that does
+// not is reported and abandoned. Either way the stage before it is stopped with
+// a live ctx, and Stop returns.
+func TestStagedGroupStopDeadline(t *testing.T) {
+	tests := []struct {
+		name string
+		stop func(ctx context.Context) error // of the last stage
+		// When the first stage is stopped, and how long its ctx has left.
+		at, left time.Duration
+		wantErr  bool
+	}{
+		{"in time", func(context.Context) error { time.Sleep(time.Second); return nil }, time.Second, 4 * time.Second, false},
+		{"almost late", func(context.Context) error { time.Sleep(4900 * time.Millisecond); return nil }, 4900 * time.Millisecond, 2 * time.Second, false},
+		{"honours ctx", func(ctx context.Context) error { <-ctx.Done(); return nil }, 5 * time.Second, 2 * time.Second, true},
+		{"ignores ctx", func(context.Context) error { time.Sleep(time.Hour); return nil }, 5500 * time.Millisecond, 2 * time.Second, true},
 	}
-	if err == nil {
-		t.Fatal("expected a stop/start error from the cancelled cleanup ctx")
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var at, left time.Duration
+				begin := time.Now()
+				db := task.NewFunc("db", nil, func(ctx context.Context) error {
+					deadline, _ := ctx.Deadline()
+					at, left = time.Since(begin), time.Until(deadline)
+					return ctx.Err()
+				})
+				g := task.NewStagedGroup([]task.Task{db}, []task.Task{task.NewFunc("http", func(ctx context.Context) error {
+					<-ctx.Done()
+					return nil
+				}, tt.stop)})
+				start(t.Context(), g)
+
+				err := g.Stop(timeoutCtx(t, 5*time.Second))
+				if tt.wantErr {
+					if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "stop timed out: http:") {
+						t.Errorf("Stop = %v, want a deadline error naming http", err)
+					}
+				} else if err != nil {
+					t.Errorf("Stop: %v", err)
+				}
+				if at != tt.at || left != tt.left {
+					t.Errorf("first stage stopped at %v with %v left, want %v with %v", at, left, tt.at, tt.left)
+				}
+				time.Sleep(time.Hour) // the bubble must outlive the abandoned Stop
+			})
+		})
 	}
-	if !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("error = %v, want DeadlineExceeded", err)
-	}
-	if err := waitError(t, startErrCh, "group start after bounded stop"); !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("start result = %v, want DeadlineExceeded", err)
-	}
+}
+
+// A Start that never returns is abandoned like a Stop that never does.
+func TestGroupStopAbandonsStuckStart(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		g := task.NewGroup(task.NewFunc("stuck", func(context.Context) error {
+			time.Sleep(time.Hour)
+			return nil
+		}, nil))
+		done := start(t.Context(), g)
+		begin := time.Now()
+		if err := g.Stop(timeoutCtx(t, 5*time.Second)); !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("Stop = %v, want DeadlineExceeded", err)
+		}
+		if err := <-done; err != nil {
+			t.Errorf("Start = %v, want nil", err)
+		}
+		if took := time.Since(begin); took != 5500*time.Millisecond {
+			t.Errorf("Stop took %v, want 5.5s", took)
+		}
+		time.Sleep(time.Hour) // the bubble must outlive the abandoned Start
+	})
+}
+
+// The stages left when the Stop ctx is spent share one budget, so the overrun
+// does not grow with their number.
+func TestStagedGroupLateStagesShareOneBudget(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		stages := make([][]task.Task, 4)
+		for i := range stages {
+			stages[i] = []task.Task{task.NewFunc(fmt.Sprint("s", i), nil, func(ctx context.Context) error {
+				<-ctx.Done()
+				return nil
+			})}
+		}
+		g := task.NewStagedGroup(stages...)
+		if err := g.Start(t.Context()); err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+		begin := time.Now()
+		_ = g.Stop(timeoutCtx(t, 5*time.Second))
+		if took := time.Since(begin); took != 7*time.Second {
+			t.Errorf("Stop took %v, want 5s plus one shared 2s", took)
+		}
+	})
+}
+
+// Ending the Stop ctx early cuts the drain short; without a deadline a drain
+// takes as long as it needs.
+func TestGroupStopContextIsTheOnlyBound(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		g := task.NewGroup(server("http", 10*time.Minute))
+		start(t.Context(), g)
+		begin := time.Now()
+		if err := g.Stop(context.Background()); err != nil {
+			t.Errorf("Stop: %v", err)
+		}
+		if took := time.Since(begin); took != 10*time.Minute {
+			t.Errorf("Stop took %v, want 10m", took)
+		}
+	})
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		time.AfterFunc(time.Second, cancel)
+		var saw error
+		g := task.NewGroup(task.NewFunc("http", nil, func(ctx context.Context) error {
+			<-ctx.Done()
+			saw = ctx.Err()
+			return nil
+		}))
+		start(t.Context(), g)
+		if err := g.Stop(ctx); !errors.Is(err, context.Canceled) || !errors.Is(saw, context.Canceled) {
+			t.Errorf("Stop = %v, task saw %v, want context.Canceled for both", err, saw)
+		}
+	})
 }
 
 func TestGroupConcurrentStop(t *testing.T) {
-	stopDelay := 150 * time.Millisecond
-	workerA := scripttask.NewScriptTask("worker-a", nil, func(context.Context) error {
-		time.Sleep(stopDelay)
-		return nil
-	})
-	workerB := scripttask.NewScriptTask("worker-b", nil, func(context.Context) error {
-		time.Sleep(stopDelay)
-		return nil
-	})
-	workerC := scripttask.NewScriptTask("worker-c", nil, func(context.Context) error {
-		time.Sleep(stopDelay)
-		return nil
-	})
-
-	group := NewGroup(workerA, workerB, workerC)
-	startErrCh := make(chan error, 1)
-	go func() {
-		startErrCh <- group.Start(context.Background())
-	}()
-
-	waitSignal(t, workerA.Started(), "worker-a started")
-	waitSignal(t, workerB.Started(), "worker-b started")
-	waitSignal(t, workerC.Started(), "worker-c started")
-
-	begin := time.Now()
-	if err := group.Stop(context.Background()); err != nil {
-		t.Fatalf("stop failed: %v", err)
-	}
-	elapsed := time.Since(begin)
-
-	if elapsed >= 320*time.Millisecond {
-		t.Fatalf("expected concurrent stop (~%s), got %s", stopDelay, elapsed)
-	}
-
-	if err := waitError(t, startErrCh, "start result after concurrent stop"); err != nil {
-		t.Fatalf("expected nil start result, got %v", err)
-	}
-}
-
-// TestGroupWrappedCanceledCountsAsFailure covers BUG-35: a task that fails on
-// its own with an error wrapping context.Canceled (rather than being cancelled
-// by the group) must count as a failure, propagate, and stop the other tasks.
-func TestGroupWrappedCanceledCountsAsFailure(t *testing.T) {
-	businessErr := fmt.Errorf("business failure: %w", context.Canceled)
-	failing := scripttask.NewScriptTask("failing", func(context.Context) error {
-		return businessErr
-	}, nil)
-	worker := scripttask.NewScriptTask("worker", nil, nil)
-
-	group := NewGroup(worker, failing)
-
-	err := group.Start(context.Background())
-	if !errors.Is(err, businessErr) {
-		t.Fatalf("expected wrapped-canceled business error in result, got %v", err)
-	}
-
-	waitSignal(t, worker.Stopped(), "worker stopped")
-	waitSignal(t, failing.Stopped(), "failing stopped")
-}
-
-// TestStagedGroupStopsInReverseWaveOrder covers ENC-15: staged groups stop the
-// last wave first and only begin the previous wave once it has fully drained.
-func TestStagedGroupStopsInReverseWaveOrder(t *testing.T) {
-	httpDrained := make(chan struct{})
-
-	var mu sync.Mutex
-	var stopOrder []string
-	infraStop := func(id string) func(context.Context) error {
-		return func(context.Context) error {
-			// The infra wave must not start stopping until the http wave drained.
-			select {
-			case <-httpDrained:
-			default:
-				t.Errorf("%s stopped before http wave drained", id)
-			}
-			mu.Lock()
-			stopOrder = append(stopOrder, id)
-			mu.Unlock()
-			return nil
+	synctest.Test(t, func(t *testing.T) {
+		stopErr := errors.New("stop failed")
+		f := server("http", 5*time.Second)
+		f.StopFunc = func(context.Context) error {
+			time.Sleep(5 * time.Second)
+			return stopErr
 		}
-	}
-	// The infra stage must leave Start for the http stage to begin; a nil
-	// onStart blocks until cancellation and would never let stage 1 start.
-	db := scripttask.NewScriptTask("db", func(context.Context) error { return nil }, infraStop("db"))
-	cache := scripttask.NewScriptTask("cache", func(context.Context) error { return nil }, infraStop("cache"))
-	httpSrv := scripttask.NewScriptTask("http", func(ctx context.Context) error {
-		// Block until the group is tearing down, like a real server.
-		<-ctx.Done()
-		return ctx.Err()
-	}, func(context.Context) error {
-		close(httpDrained)
-		return nil
+		g := task.NewGroup(f)
+		start(t.Context(), g)
+
+		results := make(chan error, 8)
+		for range cap(results) {
+			go func() { results <- g.Stop(context.Background()) }()
+		}
+		synctest.Wait()
+		// A later caller's ctx bounds its own wait, not the teardown.
+		if err := g.Stop(timeoutCtx(t, time.Second)); !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("impatient Stop = %v, want DeadlineExceeded", err)
+		}
+		for range cap(results) {
+			if err := <-results; !errors.Is(err, stopErr) {
+				t.Errorf("Stop = %v, want %v", err, stopErr)
+			}
+		}
+		ended, cancel := context.WithCancel(context.Background())
+		cancel()
+		if err := g.Stop(ended); !errors.Is(err, stopErr) {
+			t.Errorf("Stop after the end = %v, want the same result", err)
+		}
+		if f.StopCount() != 1 {
+			t.Errorf("task stopped %d times, want 1", f.StopCount())
+		}
 	})
+}
 
-	// wave 0: infra (db, cache); wave 1: http server. Start order is wave 0 then
-	// wave 1; stop order must be http first (last wave), then db and cache.
-	group := NewStagedGroup(
-		[]Task{db, cache},
-		[]Task{httpSrv},
-	)
+func TestNestedGroup(t *testing.T) {
+	t.Run("failure is reported once", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			bad := setup("bad")
+			bad.StartErr = errors.New("boom")
+			inner := server("inner", 0)
+			outer := task.NewGroup(task.NewGroup(bad, inner), server("http", 0))
+			err := errors.Join(outer.Start(t.Context()), outer.Stop(t.Context()))
+			if err == nil || strings.Count(err.Error(), "boom") != 1 {
+				t.Errorf("errors = %v, want boom once", err)
+			}
+			if inner.StopCount() != 1 {
+				t.Error("the nested group was not stopped")
+			}
+		})
+	})
+	t.Run("stop deadline reaches nested tasks", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			var left time.Duration
+			f := server("inner", 0)
+			f.StopFunc = func(ctx context.Context) error {
+				deadline, _ := ctx.Deadline()
+				left = time.Until(deadline)
+				return nil
+			}
+			g := task.NewGroup(task.NewGroup(f))
+			start(t.Context(), g)
+			if err := g.Stop(timeoutCtx(t, 5*time.Second)); err != nil {
+				t.Fatalf("Stop: %v", err)
+			}
+			if left != 5*time.Second {
+				t.Errorf("nested task had %v to stop, want 5s", left)
+			}
+		})
+	})
+}
 
-	startErrCh := make(chan error, 1)
-	go func() {
-		startErrCh <- group.Start(context.Background())
-	}()
+func TestStagedGroupStartTimeout(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		stuck := tasktest.NewFake("stuck")
+		g := task.NewStagedGroupWithOptions([][]task.Task{
+			{setup("fast"), stuck},
+			{server("http", 0)},
+		}, task.WithStartTimeout(5*time.Second), nil)
+		err := g.Start(t.Context())
+		if !errors.Is(err, task.ErrStartTimeout) || !strings.HasSuffix(err.Error(), "still starting: stuck") {
+			t.Errorf("Start = %v, want ErrStartTimeout naming stuck only", err)
+		}
+		if err := g.Stop(t.Context()); err != nil {
+			t.Errorf("Stop: %v", err)
+		}
+	})
+}
 
-	waitSignal(t, db.Started(), "db started")
-	waitSignal(t, cache.Started(), "cache started")
-	waitSignal(t, httpSrv.Started(), "http started")
+func TestStartTimeoutDoesNotApplyToLastStage(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		g := task.NewStagedGroupWithOptions([][]task.Task{
+			{setup("db")},
+			{server("http", 0)},
+		}, task.WithStartTimeout(time.Second))
+		done := start(t.Context(), g)
+		time.Sleep(time.Hour)
+		requireBlocked(t, done)
+		if err := errors.Join(g.Stop(t.Context()), <-done); err != nil {
+			t.Errorf("err = %v, want nil", err)
+		}
+	})
+}
 
-	if err := group.Stop(context.Background()); err != nil {
-		t.Fatalf("staged stop failed: %v", err)
-	}
-	if err := waitError(t, startErrCh, "staged group result"); err != nil {
-		t.Fatalf("expected nil start result, got %v", err)
-	}
+// recorder keeps the messages of the Warn entries it is given.
+type recorder struct {
+	mu    sync.Mutex
+	warns []string
+}
 
-	waitSignal(t, httpSrv.Stopped(), "http stopped")
-
-	mu.Lock()
-	defer mu.Unlock()
-	if len(stopOrder) != 2 {
-		t.Fatalf("expected both infra tasks to stop, got %v", stopOrder)
+func (r *recorder) Log(_ context.Context, level log.Level, msg string, _ ...log.Attr) {
+	if level == log.LevelWarn {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		r.warns = append(r.warns, msg)
 	}
 }
 
-// TestStagedGroupStartsWavesInOrder pins that a later stage only starts after
-// the previous stage has fully finished Start: a stage that depends on its
-// predecessor's resources must never race ahead of them.
-func TestStagedGroupStartsWavesInOrder(t *testing.T) {
-	enterStageA := make(chan struct{})
-	releaseStageA := make(chan struct{})
-	stageA := scripttask.NewScriptTask("stage-a", func(context.Context) error {
-		close(enterStageA)
-		<-releaseStageA
-		return nil
-	}, nil)
-	stageBStarted := make(chan struct{}, 1)
-	stageB := scripttask.NewScriptTask("stage-b", func(context.Context) error {
-		stageBStarted <- struct{}{}
-		return nil
-	}, nil)
+func (*recorder) Sync() error                      { return nil }
+func (r *recorder) With(...log.Option) log.Backend { return r }
 
-	group := NewStagedGroup([]Task{stageA}, []Task{stageB})
+// A long-running task in an early stage keeps the later ones from starting. That
+// is logged once, and only when stages are waiting.
+func TestStagedGroupWarnsAboutBlockedStages(t *testing.T) {
+	original := log.With().Backend()
+	t.Cleanup(func() { log.InitWithBackends(original) })
 
-	startErrCh := make(chan error, 1)
-	go func() {
-		startErrCh <- group.Start(context.Background())
-	}()
-
-	waitSignal(t, enterStageA, "stage-a start entered")
-
-	// stageA is still starting; stageB must not have begun.
-	select {
-	case <-stageBStarted:
-		t.Fatal("stage-b started before stage-a fully started")
-	case <-time.After(80 * time.Millisecond):
+	run := func(t *testing.T, wait time.Duration, stages func() [][]task.Task) []string {
+		r := &recorder{}
+		log.InitWithBackends(r)
+		synctest.Test(t, func(t *testing.T) {
+			g := task.NewStagedGroup(stages()...)
+			start(t.Context(), g)
+			time.Sleep(wait)
+			if err := g.Stop(t.Context()); err != nil {
+				t.Errorf("Stop: %v", err)
+			}
+		})
+		return r.warns
+	}
+	blocked := func() [][]task.Task {
+		return [][]task.Task{{setup("db"), server("tracker", 0)}, {server("http", 0)}}
 	}
 
-	close(releaseStageA)
-
-	select {
-	case <-stageBStarted:
-	case <-time.After(2 * time.Second):
-		t.Fatal("timeout waiting for stage-b start")
+	if warns := run(t, 9*time.Second, blocked); len(warns) != 0 {
+		t.Errorf("warnings after 9s = %q, want none", warns)
 	}
-
-	if err := group.Stop(context.Background()); err != nil {
-		t.Fatalf("stop failed: %v", err)
+	warns := run(t, time.Hour, blocked)
+	if len(warns) != 1 || !strings.Contains(warns[0], "stage 0 still starting: tracker; 1 later stage(s)") {
+		t.Errorf("warnings after 1h = %q, want one naming tracker", warns)
 	}
-	if err := waitError(t, startErrCh, "staged group result"); err != nil {
-		t.Fatalf("expected nil start result, got %v", err)
+	if warns := run(t, time.Hour, func() [][]task.Task {
+		return [][]task.Task{{setup("db")}, {server("http", 0)}}
+	}); len(warns) != 0 {
+		t.Errorf("warnings with a blocking last stage = %q, want none", warns)
 	}
 }
 
-// TestStagedGroupAbortBetweenStagesDoesNotStartLaterStage pins the pre-stage
-// abort: a Stop or parent cancel that is already pending when a later stage
-// would begin must not launch that stage, and a stage that never started must
-// not receive Stop. An empty first stage is required so the previous stage has
-// no remaining-loop select to consume the request itself; that path is the
-// working one and would hide a break-from-select that never leaves the stage
-// loop. TestGroupStopBeforeStart stays the single-stage contract.
-func TestStagedGroupAbortBetweenStagesDoesNotStartLaterStage(t *testing.T) {
-	cases := []struct {
+func TestGroupRejectsInvalidTasks(t *testing.T) {
+	var typedNil *task.Func
+	tests := []struct {
 		name string
-		ctx  func(t *testing.T, group *Group) context.Context
+		bad  task.Task
+		want string
 	}{
-		{
-			name: "pending stop",
-			ctx: func(t *testing.T, group *Group) context.Context {
-				t.Helper()
-				if err := group.Stop(context.Background()); err != nil {
-					t.Fatalf("stop before start: %v", err)
-				}
-				return context.Background()
-			},
-		},
-		{
-			name: "cancelled parent",
-			ctx: func(t *testing.T, _ *Group) context.Context {
-				t.Helper()
-				ctx, cancel := context.WithCancel(context.Background())
-				cancel()
-				return ctx
-			},
-		},
+		{"nil", nil, "task at index 1 is nil"},
+		{"typed nil", typedNil, "task at index 1 is nil"},
+		{"panicking identifier", badID{}, "task at index 1: identifier panic: bad id"},
 	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			http := scripttask.NewScriptTask("http", nil, nil)
-			group := NewStagedGroup([]Task{}, []Task{http})
-			ctx := tc.ctx(t, group)
-
-			startErrCh := make(chan error, 1)
-			go func() {
-				startErrCh <- group.Start(ctx)
-			}()
-			if err := waitError(t, startErrCh, "group start result"); err != nil {
-				t.Fatalf("expected nil start result after abort, got %v", err)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ok := setup("ok")
+			g := task.NewStagedGroup([]task.Task{ok}, []task.Task{tt.bad})
+			if err := g.Start(t.Context()); err == nil || err.Error() != tt.want {
+				t.Errorf("Start = %v, want %q", err, tt.want)
 			}
-
-			if http.IsStarted() {
-				t.Fatal("stage 1 must not start after a pending abort")
-			}
-			if http.IsStopped() {
-				t.Fatal("stage 1 must not be stopped when it never started")
-			}
-			if !group.IsStopped() {
-				t.Fatal("expected group to be stopped after honouring the abort")
+			if ok.IsStarted() || g.IsStarted() {
+				t.Error("a group with an invalid task was started")
 			}
 		})
 	}
 }
 
-// TestStagedGroupPendingStopStartsNoStage is the non-empty counterpart of the
-// empty-first-stage abort: no stage is launched, matching "stages whose start
-// never began receive neither Start nor Stop".
-func TestStagedGroupPendingStopStartsNoStage(t *testing.T) {
-	infra := scripttask.NewScriptTask("infra", func(context.Context) error {
-		return nil
-	}, nil)
-	http := scripttask.NewScriptTask("http", nil, nil)
-	group := NewStagedGroup([]Task{infra}, []Task{http})
+type badID struct{}
 
-	if err := group.Stop(context.Background()); err != nil {
-		t.Fatalf("stop before start: %v", err)
-	}
+func (badID) Identifier() string          { panic("bad id") }
+func (badID) Start(context.Context) error { return nil }
+func (badID) Stop(context.Context) error  { return nil }
 
-	startErrCh := make(chan error, 1)
-	go func() {
-		startErrCh <- group.Start(context.Background())
-	}()
-	if err := waitError(t, startErrCh, "group start result"); err != nil {
-		t.Fatalf("expected nil start result after pending stop, got %v", err)
-	}
-
-	if infra.IsStarted() || infra.IsStopped() {
-		t.Fatal("stage 0 must not start or stop after a pending stop")
-	}
-	if http.IsStarted() || http.IsStopped() {
-		t.Fatal("stage 1 must not start or stop after a pending stop")
-	}
-}
-
-// TestStagedGroupStartFailureStopsStartedStages pins that a stage failing to
-// start stops every already-started stage in reverse order, and that stages
-// after the failure never start and never stop.
-func TestStagedGroupStartFailureStopsStartedStages(t *testing.T) {
-	expectedErr := errors.New("stage-b failed")
-	failing := scripttask.NewScriptTask("stage-b-failing", func(context.Context) error {
-		return expectedErr
-	}, nil)
-	infra := scripttask.NewScriptTask("stage-a-infra", func(context.Context) error {
-		return nil
-	}, func(context.Context) error {
-		// The failing stage must fully drain before the stage it depends on
-		// starts stopping.
-		select {
-		case <-failing.Stopped():
-		default:
-			t.Error("stage-a stopped before stage-b drained")
-		}
-		return nil
-	})
-	never := scripttask.NewScriptTask("stage-c-never", func(context.Context) error {
-		return nil
-	}, nil)
-
-	group := NewStagedGroup([]Task{infra}, []Task{failing}, []Task{never})
-
-	err := group.Start(context.Background())
-	if !errors.Is(err, expectedErr) {
-		t.Fatalf("expected start error %v, got %v", expectedErr, err)
-	}
-
-	waitSignal(t, infra.Stopped(), "stage-a stopped")
-	waitSignal(t, failing.Stopped(), "stage-b stopped")
-	if never.IsStarted() {
-		t.Fatal("stage-c must not start after stage-b failed")
-	}
-	if never.IsStopped() {
-		t.Fatal("stage-c must not stop when never started")
-	}
-}
-
-// stagingDB is a database task whose Stop closes it; writes after the close are
-// refused, modelling the use-after-close the cascade reproduction observed.
-type stagingDB struct {
-	closed   atomic.Bool
-	writeCnt atomic.Int64
-}
-
-func (d *stagingDB) Identifier() string { return "stage-db" }
-
-func (d *stagingDB) Start(context.Context) error { return nil }
-
-func (d *stagingDB) Stop(context.Context) error {
-	d.closed.Store(true)
-	return nil
-}
-
-func (d *stagingDB) write() error {
-	if d.closed.Load() {
-		return errors.New("db write after close")
-	}
-	d.writeCnt.Add(1)
-	return nil
-}
-
-// stagingConsumer models an MQ consumer: Start returns immediately, a handler
-// goroutine writes to the database, and Stop drains that handler before
-// returning, exactly like the real mq PubSub closer.
-type stagingConsumer struct {
-	db          *stagingDB
-	started     chan struct{}
-	trigger     chan struct{}
-	handlerDone chan error
-}
-
-func (c *stagingConsumer) Identifier() string { return "stage-mq" }
-
-func (c *stagingConsumer) Start(ctx context.Context) error {
-	close(c.started)
-	go func() {
-		<-c.trigger
-		c.handlerDone <- c.db.write()
-	}()
-	// A running task's lifetime is its Start call: like the real consumer it
-	// stays in Start until the group tears down, which is what keeps the
-	// group's own Start alive.
-	<-ctx.Done()
-	return ctx.Err()
-}
-
-func (c *stagingConsumer) Stop(context.Context) error {
-	close(c.trigger)
-	// Drain: the handler must finish before this stop returns, otherwise the
-	// preceding stage could close the database underneath it.
-	return <-c.handlerDone
-}
-
-// TestStagedGroupDrainsConsumersBeforeClosingDependencies pins the cascade
-// guarantee: on staged shutdown the handler wave (last stage) fully drains
-// before the dependency wave (first stage) is torn down, so a handler
-// executing during shutdown never writes a closed database.
-func TestStagedGroupDrainsConsumersBeforeClosingDependencies(t *testing.T) {
-	dbTask := &stagingDB{}
-	mqTask := &stagingConsumer{
-		db:          dbTask,
-		started:     make(chan struct{}),
-		trigger:     make(chan struct{}),
-		handlerDone: make(chan error, 1),
-	}
-
-	group := NewStagedGroup([]Task{dbTask}, []Task{mqTask})
-
-	startErrCh := make(chan error, 1)
-	go func() {
-		startErrCh <- group.Start(context.Background())
-	}()
-
-	waitSignal(t, mqTask.started, "consumer started")
-
-	if err := group.Stop(context.Background()); err != nil {
-		t.Fatalf("staged stop failed: %v", err)
-	}
-	if err := waitError(t, startErrCh, "staged group result"); err != nil {
-		t.Fatalf("expected nil start result, got %v", err)
-	}
-
-	if writes := dbTask.writeCnt.Load(); writes != 1 {
-		t.Fatalf("handler writes = %d, want 1", writes)
-	}
-	if err := dbTask.write(); err == nil {
-		t.Fatal("db must be closed after stop")
-	}
-}
-
-func waitSignal(t *testing.T, ch <-chan struct{}, desc string) {
-	t.Helper()
-	select {
-	case <-ch:
-	case <-time.After(2 * time.Second):
-		t.Fatalf("timeout waiting for %s", desc)
-	}
-}
-
-func waitError(t *testing.T, ch <-chan error, desc string) error {
-	t.Helper()
-	select {
-	case err := <-ch:
-		return err
-	case <-time.After(2 * time.Second):
-		t.Fatalf("timeout waiting for %s", desc)
-		return nil
-	}
-}
-
-func TestGroupEdgeCases(t *testing.T) {
-	t.Run("empty group starts and completes immediately", func(t *testing.T) {
-		g := NewGroup()
-		if err := g.Start(context.Background()); err != nil {
-			t.Fatalf("expected nil error on empty group, got %v", err)
-		}
-		if g.Identifier() != "group" {
-			t.Fatalf("expected 'group', got %q", g.Identifier())
-		}
-	})
-
-	t.Run("group with nil task fails validation", func(t *testing.T) {
-		g := NewGroup(nil)
-		err := g.Start(context.Background())
-		if err == nil || !strings.Contains(err.Error(), "task at index 0 is nil") {
-			t.Fatalf("expected nil task validation error, got %v", err)
-		}
-		if g.IsStarted() {
-			t.Fatal("group should not be marked started if validation failed")
-		}
-	})
-
-	t.Run("group with second task nil fails validation", func(t *testing.T) {
-		worker := scripttask.NewScriptTask("worker", nil, nil)
-		g := NewGroup(worker, nil)
-		err := g.Start(context.Background())
-		if err == nil || !strings.Contains(err.Error(), "task at index 1 is nil") {
-			t.Fatalf("expected validation error for task index 1, got %v", err)
-		}
-	})
-
-	t.Run("staged group with nil task fails validation", func(t *testing.T) {
-		worker := scripttask.NewScriptTask("worker", nil, nil)
-		g := NewStagedGroup([]Task{worker}, []Task{nil})
-		err := g.Start(context.Background())
-		if err == nil || !strings.Contains(err.Error(), "task at index 1 is nil") {
-			t.Fatalf("expected validation error for staged task index 1, got %v", err)
-		}
-	})
-
-	t.Run("typed nil task fails validation", func(t *testing.T) {
-		var typedNil *Func
-		g := NewStagedGroup([]Task{NewFunc("ok", nil, nil)}, []Task{typedNil})
-		err := g.Start(context.Background())
-		if err == nil || !strings.Contains(err.Error(), "task at index 1 is nil") {
-			t.Fatalf("expected typed nil validation error, got %v", err)
-		}
-		if g.IsStarted() {
-			t.Fatal("group should not be marked started if validation failed")
-		}
-	})
-
-	t.Run("panicking Identifier fails validation without wedging the group", func(t *testing.T) {
-		g := NewGroup(panicIdentifierTask{})
-		err := g.Start(context.Background())
-		if err == nil || !strings.Contains(err.Error(), "task at index 0: identifier panic") {
-			t.Fatalf("expected identifier panic validation error, got %v", err)
-		}
-		if g.IsStarted() {
-			t.Fatal("group should not be marked started if validation failed")
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-		defer cancel()
-		if err := g.Stop(ctx); err != nil {
-			t.Fatalf("Stop after failed validation returned %v", err)
-		}
-	})
-
-	t.Run("Stop with nil context does not panic", func(t *testing.T) {
-		worker := scripttask.NewScriptTask("worker", nil, nil)
-		g := NewGroup(worker)
-
-		startDone := make(chan error, 1)
-		go func() {
-			startDone <- g.Start(context.Background())
-		}()
-
-		waitSignal(t, worker.Started(), "worker started")
-
-		var nilCtx context.Context
-		if err := g.Stop(nilCtx); err != nil {
-			t.Fatalf("Stop(nil) failed: %v", err)
-		}
-
-		if err := waitError(t, startDone, "group start"); err != nil {
-			t.Fatalf("start returned error: %v", err)
-		}
+func TestGroupHonorsLifecycleContract(t *testing.T) {
+	tasktest.AssertLifecycleContract(t, func() task.Task {
+		return task.NewStagedGroup([]task.Task{setup("db")}, []task.Task{server("http", 0), tasktest.NewFake("loop")})
 	})
 }
 
-// panicIdentifierTask stands in for a member whose Identifier panics, such as
-// a value type wrapping a nil dependency.
-type panicIdentifierTask struct{}
-
-func (panicIdentifierTask) Identifier() string              { panic("broken identifier") }
-func (panicIdentifierTask) Start(ctx context.Context) error { return nil }
-func (panicIdentifierTask) Stop(ctx context.Context) error  { return nil }
-
-func TestGroupFallbackCleanupBudgetRules(t *testing.T) {
-	noopStart := func(context.Context) error { return nil }
-
-	t.Run("no deadline budget never grants fallback", func(t *testing.T) {
-		var s0Err, s1Err error
-		s0 := scripttask.NewScriptTask("s0", noopStart, func(ctx context.Context) error {
-			s0Err = ctx.Err()
-			return nil
-		})
-		s1 := scripttask.NewScriptTask("s1", nil, func(ctx context.Context) error {
-			s1Err = ctx.Err()
-			return nil
-		})
-		g := NewStagedGroupWithOptions([][]Task{{s0}, {s1}}, WithCleanupTimeout(0))
-		startDone := make(chan error, 1)
-		go func() { startDone <- g.Start(context.Background()) }()
-		waitSignal(t, s1.Started(), "s1 started")
-
-		canceled, cancel := context.WithCancel(context.Background())
-		cancel()
-		_ = g.Stop(canceled)
-		_ = waitError(t, startDone, "group start")
-		if s1Err == nil || s0Err == nil {
-			t.Fatalf("expected canceled ctx on both waves without budget, got s1Err=%v s0Err=%v", s1Err, s0Err)
-		}
-	})
-
-	t.Run("first wave does not get fallback when budget already expired", func(t *testing.T) {
-		var s1Err error
-		s0 := scripttask.NewScriptTask("s0", noopStart, nil)
-		s1 := scripttask.NewScriptTask("s1", nil, func(ctx context.Context) error {
-			s1Err = ctx.Err()
-			return nil
-		})
-		g := NewStagedGroupWithOptions([][]Task{{s0}, {s1}}, WithCleanupTimeout(time.Second))
-		startDone := make(chan error, 1)
-		go func() { startDone <- g.Start(context.Background()) }()
-		waitSignal(t, s1.Started(), "s1 started")
-
-		expired, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
-		defer cancel()
-		_ = g.Stop(expired)
-		_ = waitError(t, startDone, "group start")
-		if !errors.Is(s1Err, context.DeadlineExceeded) {
-			t.Fatalf("s1 (upToWave) got %v, want DeadlineExceeded", s1Err)
-		}
-	})
-
-	t.Run("earlier wave receives fallback when later wave exhausts budget", func(t *testing.T) {
-		var s0Err error
-		s0 := scripttask.NewScriptTask("s0", noopStart, func(ctx context.Context) error {
-			s0Err = ctx.Err()
-			return nil
-		})
-		s1 := scripttask.NewScriptTask("s1", nil, func(ctx context.Context) error {
-			<-ctx.Done()
-			return nil
-		})
-		g := NewStagedGroupWithOptions([][]Task{{s0}, {s1}}, WithCleanupTimeout(20*time.Millisecond))
-		startDone := make(chan error, 1)
-		go func() { startDone <- g.Start(context.Background()) }()
-		waitSignal(t, s1.Started(), "s1 started")
-
-		_ = g.Stop(context.Background())
-		_ = waitError(t, startDone, "group start")
-		if s0Err != nil {
-			t.Fatalf("s0 (earlier wave) got %v, want fresh fallbackCleanupBudget", s0Err)
-		}
-	})
-}
-
-func TestGroupDoesNotSwallowPanicContextCanceledDuringTeardown(t *testing.T) {
-	t1 := scripttask.NewScriptTask("t1", func(ctx context.Context) error {
-		<-ctx.Done()
-		panic(context.Canceled)
-	}, nil)
-	g := NewGroup(t1)
-	startDone := make(chan error, 1)
-	go func() { startDone <- g.Start(context.Background()) }()
-	waitSignal(t, t1.Started(), "t1 started")
-
-	_ = g.Stop(context.Background())
-	err := waitError(t, startDone, "group start")
-	if !isTaskPanic(err) || !errors.Is(err, context.Canceled) {
-		t.Fatalf("err = %v, want taskPanicError wrapping context.Canceled", err)
+func TestEmptyGroup(t *testing.T) {
+	g := task.NewGroup()
+	if err := errors.Join(g.Start(t.Context()), g.Stop(t.Context())); err != nil {
+		t.Errorf("err = %v, want nil", err)
 	}
-}
-
-func TestGroupStartParentDeadlineExceededWithServerTasks(t *testing.T) {
-	newStopDrivenServer := func() (Task, *atomic.Bool, <-chan struct{}) {
-		stopCh := make(chan struct{})
-		var stopOnce sync.Once
-		var stopped atomic.Bool
-		started := make(chan struct{})
-		t := scripttask.NewScriptTask("srv",
-			func(context.Context) error {
-				close(started)
-				<-stopCh
-				return nil
-			},
-			func(context.Context) error {
-				stopped.Store(true)
-				stopOnce.Do(func() { close(stopCh) })
-				return nil
-			},
-		)
-		return t, &stopped, started
+	if g.Identifier() != "group" {
+		t.Errorf("Identifier = %q, want group", g.Identifier())
 	}
-
-	t.Run("parent timeout returns DeadlineExceeded even for stop-driven server tasks", func(t *testing.T) {
-		srv, stopped, _ := newStopDrivenServer()
-		g := NewGroup(srv)
-
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
-		defer cancel()
-		err := g.Start(ctx)
-		if !errors.Is(err, context.DeadlineExceeded) {
-			t.Fatalf("Start error = %v, want context.DeadlineExceeded", err)
-		}
-		if !stopped.Load() {
-			t.Fatal("expected server task to be stopped on parent timeout")
-		}
-	})
-
-	t.Run("parent cancel still returns nil for stop-driven server tasks", func(t *testing.T) {
-		srv, _, started := newStopDrivenServer()
-		g := NewGroup(srv)
-
-		ctx, cancel := context.WithCancel(context.Background())
-		done := make(chan error, 1)
-		go func() { done <- g.Start(ctx) }()
-		waitSignal(t, started, "srv started")
-		cancel()
-		if err := waitError(t, done, "group start after cancel"); err != nil {
-			t.Fatalf("Start after cancel = %v, want nil", err)
-		}
-	})
 }

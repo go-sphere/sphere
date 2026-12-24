@@ -13,13 +13,16 @@ import (
 // deadlock failure instead of hanging the whole test binary.
 const contractTimeout = 5 * time.Second
 
-// AssertLifecycleContract exercises Stop-before-Start, idempotent Stop, and
-// concurrent Stop against a factory that returns a fresh, not-yet-started
-// task on every call. None of those may panic or deadlock. See the package
-// comment for what it does not cover.
+// AssertLifecycleContract drives fresh tasks from newTask the way a runner does:
+// Stop, then the cancellation of Start's ctx, after which Start must return. It
+// does so for a task that was never started, for repeated and for concurrent
+// Stop calls, for a Stop after Start has returned, and for a Start that comes
+// after Stop. None of those may panic or deadlock. See the package comment for
+// what it does not cover.
 //
-// Each check runs as a t.Run subtest (StopWithoutStart, IdempotentStop,
-// ConcurrentStop) and fails if a step panics or does not finish within 5s.
+// Each check runs as a t.Run subtest (StopWithoutStart, StartAfterStop,
+// IdempotentStop, ConcurrentStop) and fails if a step panics or does not finish
+// within 5s.
 // AssertLifecycleContract calls t.Fatal when newTask is nil or returns nil.
 // Start runs in a background goroutine with a cancellable context; Stop
 // errors are ignored, because the contract concerns safety, not results.
@@ -37,6 +40,18 @@ func AssertLifecycleContract(t *testing.T, newTask func() task.Task) {
 		})
 	})
 
+	// Stop can overtake Start, because a runner calls them from different
+	// goroutines. That Start must not run until a shutdown nobody will ask for.
+	t.Run("StartAfterStop", func(t *testing.T) {
+		tk := mustNewTask(t, newTask)
+		runWithin(t, "Stop before Start", func() { _ = tk.Stop(context.Background()) })
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		startDone := startInBackground(t, ctx, tk)
+		cancel()
+		awaitStart(t, startDone)
+	})
+
 	// Repeated Stop calls must be idempotent and never panic or deadlock.
 	t.Run("IdempotentStop", func(t *testing.T) {
 		tk := mustNewTask(t, newTask)
@@ -51,6 +66,7 @@ func AssertLifecycleContract(t *testing.T, newTask func() task.Task) {
 		// Release a blocking Start the way a runner would, then confirm it returns.
 		cancel()
 		awaitStart(t, startDone)
+		runWithin(t, "Stop after Start returned", func() { _ = tk.Stop(context.Background()) })
 	})
 
 	// Concurrent Stop callers must all return without panic or deadlock.

@@ -63,9 +63,6 @@ func TestRun_GroupStartErrorNotDuplicated(t *testing.T) {
 	if n := strings.Count(err.Error(), expectedErr.Error()); n != 1 {
 		t.Fatalf("error message duplicated %d times: %v", n, err)
 	}
-	if strings.Contains(err.Error(), "task start:") {
-		t.Fatalf("group result should not be joined again as task start: %v", err)
-	}
 }
 
 func TestRun_TaskStartError(t *testing.T) {
@@ -78,7 +75,7 @@ func TestRun_TaskStartError(t *testing.T) {
 	}
 	opts := newOptions(WithShutdownTimeout(1 * time.Second))
 
-	err := run(context.Background(), task, opts)
+	err := run(context.Background(), NewApplication(task), opts)
 	if err == nil {
 		t.Fatal("Expected error, got nil")
 	}
@@ -105,7 +102,7 @@ func TestRun_TaskStartPanic(t *testing.T) {
 	}
 	opts := newOptions(WithShutdownTimeout(1 * time.Second))
 
-	err := run(context.Background(), task, opts)
+	err := run(context.Background(), NewApplication(task), opts)
 	if err == nil {
 		t.Fatal("Expected error from panic, got nil")
 	}
@@ -132,7 +129,7 @@ func TestRun_TaskStopError(t *testing.T) {
 	}
 	opts := newOptions(WithShutdownTimeout(1 * time.Second))
 
-	err := run(context.Background(), task, opts)
+	err := run(context.Background(), NewApplication(task), opts)
 	if err == nil {
 		t.Fatal("Expected error, got nil")
 	}
@@ -152,7 +149,7 @@ func TestRun_BeforeStartHookError(t *testing.T) {
 		}),
 	)
 
-	err := run(context.Background(), task, opts)
+	err := run(context.Background(), NewApplication(task), opts)
 	if err == nil {
 		t.Fatal("Expected error, got nil")
 	}
@@ -188,7 +185,7 @@ func TestRun_BeforeStartHookErrorRunsAfterStopHooks(t *testing.T) {
 		}),
 	)
 
-	err := run(context.Background(), task, opts)
+	err := run(context.Background(), NewApplication(task), opts)
 	if !errors.Is(err, hookErr) || !errors.Is(err, afterErr) {
 		t.Fatalf("Expected joined before-start and after-stop errors, got: %v", err)
 	}
@@ -219,7 +216,7 @@ func TestRun_BeforeStopHookError(t *testing.T) {
 		}),
 	)
 
-	err := run(context.Background(), task, opts)
+	err := run(context.Background(), NewApplication(task), opts)
 	if err == nil {
 		t.Fatal("Expected error, got nil")
 	}
@@ -246,7 +243,7 @@ func TestRun_BeforeStopHookPanicStillStopsTask(t *testing.T) {
 			panic("beforeStop boom")
 		}),
 	)
-	err := run(context.Background(), task, opts)
+	err := run(context.Background(), NewApplication(task), opts)
 	if err == nil {
 		t.Fatal("expected panic-derived hook error")
 	}
@@ -274,7 +271,7 @@ func TestRun_AfterStopHookError(t *testing.T) {
 		}),
 	)
 
-	err := run(context.Background(), task, opts)
+	err := run(context.Background(), NewApplication(task), opts)
 	if err == nil {
 		t.Fatal("Expected error, got nil")
 	}
@@ -312,7 +309,7 @@ func TestRun_AfterStopHookContextNotCanceled(t *testing.T) {
 		}),
 	)
 
-	err := run(context.Background(), task, opts)
+	err := run(context.Background(), NewApplication(task), opts)
 	if err != nil {
 		t.Fatalf("Unexpected error: %v", err)
 	}
@@ -347,7 +344,7 @@ func TestRun_MultipleErrors(t *testing.T) {
 		}),
 	)
 
-	err := run(context.Background(), task, opts)
+	err := run(context.Background(), NewApplication(task), opts)
 	if err == nil {
 		t.Fatal("Expected error, got nil")
 	}
@@ -371,7 +368,7 @@ func TestRun_ContextCancellation(t *testing.T) {
 
 	done := make(chan error, 1)
 	go func() {
-		done <- run(ctx, task, opts)
+		done <- run(ctx, NewApplication(task), opts)
 	}()
 
 	// Give task time to start
@@ -418,7 +415,7 @@ func TestRun_ShutdownTimeout(t *testing.T) {
 	opts := newOptions(WithShutdownTimeout(100 * time.Millisecond))
 
 	start := time.Now()
-	err := run(context.Background(), task, opts)
+	err := run(context.Background(), NewApplication(task), opts)
 	duration := time.Since(start)
 
 	if err == nil {
@@ -432,39 +429,6 @@ func TestRun_ShutdownTimeout(t *testing.T) {
 	// Should timeout around 100ms, not wait for 2 seconds
 	if duration > 500*time.Millisecond {
 		t.Errorf("Shutdown took too long: %v", duration)
-	}
-}
-
-func TestJoinStartResultCollectsStartAfterExpiredShutdown(t *testing.T) {
-	startErr := make(chan error, 1)
-	shutdownCtx, cancel := context.WithCancel(context.Background())
-	cancel()
-
-	released := make(chan struct{})
-	go func() {
-		<-released
-		startErr <- errors.New("later stage")
-		close(startErr)
-	}()
-
-	done := make(chan error, 1)
-	go func() {
-		done <- joinStartResult(startErr, shutdownCtx)
-	}()
-
-	select {
-	case err := <-done:
-		t.Fatalf("joinStartResult returned before Start: %v", err)
-	case <-time.After(20 * time.Millisecond):
-	}
-	close(released)
-	select {
-	case err := <-done:
-		if err == nil || err.Error() != "later stage" {
-			t.Fatalf("joinStartResult = %v, want later stage error", err)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("joinStartResult did not receive Start result")
 	}
 }
 
@@ -492,7 +456,7 @@ func TestRun_AfterStopHookGetsLiveContextWhenStopTimesOut(t *testing.T) {
 			return nil
 		}),
 	)
-	err := run(context.Background(), task, opts)
+	err := run(context.Background(), NewApplication(task), opts)
 	if err == nil || !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("error = %v, want DeadlineExceeded from stop", err)
 	}
@@ -532,7 +496,7 @@ func TestRun_HooksExecutionOrder(t *testing.T) {
 		}),
 	)
 
-	err := run(context.Background(), task, opts)
+	err := run(context.Background(), NewApplication(task), opts)
 	if err != nil {
 		t.Fatalf("Unexpected error: %v", err)
 	}
@@ -587,7 +551,7 @@ func TestRun_MultipleHooks(t *testing.T) {
 		}),
 	)
 
-	err := run(context.Background(), task, opts)
+	err := run(context.Background(), NewApplication(task), opts)
 	if err != nil {
 		t.Fatalf("Unexpected error: %v", err)
 	}
@@ -613,7 +577,7 @@ func TestRun_TaskCompletesNormally(t *testing.T) {
 	}
 	opts := newOptions(WithShutdownTimeout(1 * time.Second))
 
-	err := run(context.Background(), task, opts)
+	err := run(context.Background(), NewApplication(task), opts)
 	if err != nil {
 		t.Errorf("Expected no error when task completes normally, got: %v", err)
 	}
@@ -675,7 +639,7 @@ func TestRun_HookAccessesValidContext(t *testing.T) {
 				}),
 			)
 
-			err := run(context.Background(), task, opts)
+			err := run(context.Background(), NewApplication(task), opts)
 			if err != nil {
 				t.Fatalf("Unexpected error: %v", err)
 			}
@@ -718,7 +682,7 @@ func TestRun_ContextCancelIsGracefulShutdown(t *testing.T) {
 	)
 
 	done := make(chan error, 1)
-	go func() { done <- run(ctx, task, opts) }()
+	go func() { done <- run(ctx, NewApplication(task), opts) }()
 	select {
 	case running = <-startCtx:
 	case <-time.After(3 * time.Second):
@@ -758,7 +722,7 @@ func TestRun_ContextCancelledBeforeStart(t *testing.T) {
 		AddBeforeStart(func(context.Context) error { beforeStart.Store(true); return nil }),
 		AddAfterStop(func(context.Context) error { afterStop.Store(true); return nil }),
 	)
-	if err := run(ctx, task, opts); err != nil {
+	if err := run(ctx, NewApplication(task), opts); err != nil {
 		t.Fatalf("run = %v, want nil", err)
 	}
 	if beforeStart.Load() || task.startCalled.Load() || task.stopCalled.Load() {

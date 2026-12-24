@@ -7,8 +7,8 @@ import (
 	"github.com/go-sphere/sphere/core/task"
 )
 
-// Application is the process-level Task that Run drives. It is a thin wrapper
-// around task.Group: Start and Stop forward to the group, so an Application is
+// Application is the set of tasks that Run drives. It is a thin wrapper around
+// task.Group: Start and Stop forward to the group, so an Application is
 // single-use like its group. Create it with NewApplication,
 // NewStagedApplication, or NewApplicationFromGroup; the zero value is not
 // usable.
@@ -28,7 +28,7 @@ func NewApplication(tasks ...task.Task) *Application {
 
 // NewApplicationFromGroup uses g as the application's group without wrapping
 // it in another NewGroup. Use this (or NewStagedApplication) when g already
-// has staged waves or Group options. A nil g is replaced by an empty group.
+// has stages or Group options. A nil g is replaced by an empty group.
 // The Application takes over g: do not Start or Stop g directly afterwards.
 func NewApplicationFromGroup(g *task.Group) *Application {
 	if g == nil {
@@ -37,9 +37,13 @@ func NewApplicationFromGroup(g *task.Group) *Application {
 	return &Application{group: g}
 }
 
-// NewStagedApplication is NewApplicationFromGroup(task.NewStagedGroup(waves...)).
-func NewStagedApplication(waves ...[]task.Task) *Application {
-	return NewApplicationFromGroup(task.NewStagedGroup(waves...))
+// NewStagedApplication groups the tasks into stages with task.NewStagedGroup.
+// Stages start in order, each once every Start of the previous one has returned,
+// and stop in reverse order, each once the one after it is done. Put tasks whose
+// Start blocks, such as servers and consumers, in the last stage: in an earlier
+// one they keep the later stages from starting, which is logged as a warning.
+func NewStagedApplication(stages ...[]task.Task) *Application {
+	return NewApplicationFromGroup(task.NewStagedGroup(stages...))
 }
 
 // Identifier returns the fixed string "application".
@@ -47,12 +51,9 @@ func (a *Application) Identifier() string {
 	return "application"
 }
 
-// Start begins all managed tasks in the application and reports whatever the
-// underlying group reports.
-//
-// A graceful shutdown yields nil: the group discards the context.Canceled
-// results its own teardown provokes. A task that genuinely fails during
-// teardown is still reported, even if its error wraps context.Canceled.
+// Start runs the tasks and returns as task.Group's Start does: when one fails,
+// when all have returned, or after Stop. It stops nothing itself. Run calls Start
+// and Stop; only call them directly to drive an Application without Run.
 func (a *Application) Start(ctx context.Context) error {
 	if a == nil || a.group == nil {
 		return errors.New("boot: application has nil group")
@@ -60,8 +61,7 @@ func (a *Application) Start(ctx context.Context) error {
 	return a.group.Start(ctx)
 }
 
-// Stop gracefully shuts down all managed tasks in the application.
-// Returns an error if any task fails to stop cleanly.
+// Stop stops the tasks within ctx, as task.Group's Stop does.
 func (a *Application) Stop(ctx context.Context) error {
 	if a == nil || a.group == nil {
 		return nil

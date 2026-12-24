@@ -20,7 +20,7 @@ func TestRun_NormalStartAndStop(t *testing.T) {
 	// Run task and send signal after a short delay
 	done := make(chan error, 1)
 	go func() {
-		done <- run(context.Background(), task, opts)
+		done <- run(context.Background(), NewApplication(task), opts)
 	}()
 
 	// Give task time to start
@@ -59,7 +59,7 @@ func TestRun_EmptyShutdownSignalsDoesNotShutdownOnSIGWINCH(t *testing.T) {
 
 	done := make(chan error, 1)
 	go func() {
-		done <- run(ctx, task, opts)
+		done <- run(ctx, NewApplication(task), opts)
 	}()
 	time.Sleep(50 * time.Millisecond)
 
@@ -129,7 +129,7 @@ func TestRun_CustomSignals(t *testing.T) {
 
 	done := make(chan error, 1)
 	go func() {
-		done <- run(context.Background(), task, opts)
+		done <- run(context.Background(), NewApplication(task), opts)
 	}()
 
 	// Give task time to start
@@ -179,7 +179,7 @@ func TestRun_ConcurrentSignals(t *testing.T) {
 
 	done := make(chan error, 1)
 	go func() {
-		done <- run(context.Background(), task, opts)
+		done <- run(context.Background(), NewApplication(task), opts)
 	}()
 
 	<-started
@@ -257,7 +257,7 @@ func TestRun_Integration(t *testing.T) {
 
 	done := make(chan error, 1)
 	go func() {
-		done <- run(context.Background(), task, opts)
+		done <- run(context.Background(), NewApplication(task), opts)
 	}()
 
 	// Wait for startup

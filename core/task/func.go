@@ -14,8 +14,9 @@ type Func struct {
 
 // NewFunc constructs a Func. A nil onStart or onStop is a no-op that returns
 // nil. Blocking, if needed, belongs in the callback: Start just runs onStart.
-// Stop does not cancel Start's context; Group and Manager cancel the run
-// context. onStop is not wrapped in Once: callers must make it idempotent.
+// An onStart that watches its ctx needs no onStop: Group cancels that ctx once
+// Stop has returned. onStop is not wrapped in Once: callers must make it
+// idempotent.
 func NewFunc(id string, onStart, onStop func(context.Context) error) *Func {
 	return &Func{
 		id:      id,

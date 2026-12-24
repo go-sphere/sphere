@@ -2,12 +2,12 @@
 // test double and [AssertLifecycleContract] for a subset of the lifecycle
 // guarantees documented on the interface.
 //
-// AssertLifecycleContract checks that Stop is safe before Start, Stop is
-// idempotent, and concurrent Stop does not panic or deadlock. It does not
-// assert Stop-after-Start-returned, Stop-when-Start-failed, or that Stop
-// unblocks Start without also cancelling ctx. The factory must return a fresh
-// task that unblocks on Stop or ctx cancel; a Start that ignores both fails
-// the helper after 5s.
+// AssertLifecycleContract checks that Stop is safe before, during and after
+// Start, idempotent, and safe for concurrent use; that it does not wait for a
+// Start that only watches its ctx; and that Start returns once Stop has been
+// called and its ctx cancelled, in whichever order Start and Stop arrive. It
+// does not cover a Stop after a failed Start, and it ignores the errors that
+// Start and Stop return.
 //
 // # Usage
 //
@@ -25,5 +25,5 @@
 //	}
 //
 // Use [NewFake] with a [Mode] to stand in for a dependency when testing a
-// runner such as task.Group or task.Manager.
+// runner such as task.Group.
 package tasktest

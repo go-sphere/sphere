@@ -44,6 +44,52 @@ implement only `log.BaseLogger` are unaffected. Loggers from the `log` package
 now also append attrs attached with `log.ContextWithAttrs` to `*Context`
 entries; nothing attaches attrs unless `requestid.New` or the caller does.
 
+### `task.Group.Start` leaves the teardown to `Stop`
+
+Contract test: `core/task`: `TestGroupStartReportsFailureWithoutStopping`, `TestGroupCompletion`, `TestGroupStartContextEnds`, `TestGroupStartReturnsAfterTeardown`.
+
+`Start` used to stop every task before it returned, whether one had failed, all
+had finished, or its context had ended. It now returns right away and stops
+nothing; the caller must call `Stop`. When its context ends it returns
+`ctx.Err()`, where it used to return nil for a cancellation, and that context's
+cancellation and deadline no longer reach the tasks. `Start` and `Stop` used to
+return the same error; each failure is now returned by one of them. The same
+holds for `boot.Application`. `boot.Run` always called both.
+
+### A task's `Start` context is cancelled after its `Stop`
+
+Contract test: `core/task`: `TestGroupCancelsStartCtxAfterStop`, `TestStagedGroupStopsStageAfterLaterStartsReturned`.
+
+The context of every stage used to be cancelled before the first `Stop` was
+called, so a worker that watches it was cut off instead of drained. Now a stage's
+`Stop` calls come first, then the cancellation, then the wait for its `Start`s,
+and only then the stage before it: a database closed by an early stage is no
+longer closed under a worker that is finishing its last item.
+
+A `Stop` that waits for `Start`, where `Start` only watches its context, relied on
+the old order. It now blocks until the shutdown timeout and is reported as timed
+out. Let `Stop` end `Start` itself, or return without waiting.
+
+### `boot.Run` treats a failed task like a signal
+
+Contract test: `core/boot`: `TestRunShutsDownWhenATaskFails`, `TestRunReturnsWhenATaskHangs`.
+
+The before-stop hooks run before the other tasks are stopped, and
+`WithShutdownTimeout` bounds the shutdown. The hooks used to run after everything
+had stopped, the group's own 30 seconds applied instead of the configured
+timeout, and `Run` never returned if another task ignored its context.
+
+### The shutdown timeout: default, cap and minimum
+
+Contract test: `core/boot`: `TestRunShutdownTimeout`, `TestRunAfterStopHookBudget`; `core/task`: `TestStagedGroupStopDeadline`, `TestStagedGroupLateStagesShareOneBudget`.
+
+`boot.WithShutdownTimeout` defaults to 10 seconds instead of 30, and a longer
+value is no longer capped at 30. Tasks that do not finish are abandoned half a
+second after the timeout, and the stages before them are stopped even though such
+a task may still be running. Earlier stages, and the after-stop hooks, get two
+seconds when less than that is left; they used to get the remainder, however
+short, unless it was zero.
+
 ### Silent changes in the audit fixes
 
 Each keeps its signature and changes what a caller observes.
@@ -90,12 +136,8 @@ Each keeps its signature and changes what a caller observes.
   `TestStorageNilContextIsBackground` (`storage/test`). `local` now removes an empty
   directory standing where a key is written (upload, copy, move) instead of failing,
   and refuses a key whose file name starts with `.sphere-tmp-` with `ErrFileNameInvalid`.
-- **Scheduler and groups.** `task.Group`/`Manager` report a nested group's
-  failure once (`TestNestedGroupErrorIsReportedOnce`,
-  `TestManagerNestedGroupErrorIsReportedOnce`), and stages stopping after
-  the shared budget share one 2s fallback (`TestStagesAfterTheBudgetShareOneFallback`).
-  `RunContext` returns nil when its context ends during a before-start hook
-  (`TestRunContextCancelledDuringBeforeStartHook`).
+- **`boot.RunContext`.** Contract test: `TestRunContextCancelledDuringBeforeStartHook`
+  (`core/boot`). It returns nil when its context ends during a before-start hook.
 - **Late errors render as 504.** Contract test: `TestAbortWithJsonError_AfterDeadlineIs504`
   (`server/httpz`). `AbortWithJsonError` wraps an error with
   `context.DeadlineExceeded` when the request deadline has passed, so an

@@ -15,10 +15,16 @@ import (
 	"github.com/go-sphere/sphere/log"
 )
 
-// afterStopFallbackTimeout is used when Stop consumed the whole shutdown
-// budget: after-stop hooks are not handed an already-expired context, and
-// Start is given the same bound so remaining Group stages can finish.
-const afterStopFallbackTimeout = 2 * time.Second
+const (
+	// defaultShutdownTimeout is used twice, for the before-stop hooks and for
+	// Stop, and must leave room for the after-stop hooks within the 30 seconds
+	// Kubernetes grants a pod by default.
+	defaultShutdownTimeout = 10 * time.Second
+
+	// minAfterStopTimeout is what the after-stop hooks get at least, however much
+	// of the shutdown budget Stop has used.
+	minAfterStopTimeout = 2 * time.Second
+)
 
 // Hook is a lifecycle callback. All hooks in a phase run even if an earlier
 // one failed; Run joins the errors.
@@ -35,7 +41,7 @@ type options struct {
 
 func newOptions(opts ...Option) *options {
 	defaults := &options{
-		shutdownTimeout: 30 * time.Second,
+		shutdownTimeout: defaultShutdownTimeout,
 		signals:         []os.Signal{syscall.SIGTERM, syscall.SIGQUIT, syscall.SIGINT},
 	}
 	for _, opt := range opts {
@@ -50,20 +56,19 @@ func newOptions(opts ...Option) *options {
 // Option configures Run. A nil Option is ignored.
 type Option func(*options)
 
-// WithShutdownTimeout bounds the context passed to Task.Stop during graceful
-// shutdown. Before-stop hooks receive a separate window of the same length, so
-// a hook that honours its context cannot hang shutdown forever, and a slow
-// hook cannot consume the budget Task.Stop still needs. It does not kill the
-// process or abort goroutines that ignore context: when the deadline expires,
-// Stop is asked to return, remaining Group stages get a short join window so
-// earlier-stage cleanup can still run, after-stop hooks still run, and Run
-// then returns.
+// WithShutdownTimeout bounds a graceful shutdown, whether a signal, the end of
+// RunContext's context, or a failed task started it. The default is 10 seconds.
 //
-// A non-positive duration means no limit, matching task.WithCleanupTimeout and
-// task.WithManagerCleanupTimeout.
+// The before-stop hooks get this long, and then Stop gets this long again, so a
+// slow hook does not take time from the tasks. Tasks that did not stop in time are
+// named in Run's error and, if still running, abandoned. Earlier stages and the
+// after-stop hooks still get about two seconds each. The whole shutdown can so
+// take twice this duration plus about five seconds; keep that below the time the
+// platform waits before it kills the process (30 seconds in Kubernetes).
 //
-// For an Application (a Group), this deadline is also applied to each member
-// Stop, capped by the group's WithCleanupTimeout (default 30s as well).
+// The bound is passed on as a context. Hooks must honour theirs, because Run
+// waits for them; tasks that ignore it are abandoned. A non-positive duration
+// means no limit.
 func WithShutdownTimeout(d time.Duration) Option {
 	return func(o *options) {
 		o.shutdownTimeout = d
@@ -93,7 +98,7 @@ func WithShutdownSignals(sigs ...os.Signal) Option {
 }
 
 // AddBeforeStart appends a hook that runs after the builder returns and before
-// Task.Start. A nil hook is ignored. Hooks run in registration order; a failure
+// the tasks start. A nil hook is ignored. Hooks run in registration order; a failure
 // does not skip later hooks. If any hook failed, Run skips Start and Stop, runs
 // the after-stop hooks, and returns every error joined.
 func AddBeforeStart(f Hook) Option {
@@ -104,9 +109,10 @@ func AddBeforeStart(f Hook) Option {
 	}
 }
 
-// AddBeforeStop appends a hook that runs after a shutdown is requested (signal
-// or task exit) and before Task.Stop. A nil hook is ignored. Hooks run in
-// registration order; a failure does not skip later hooks.
+// AddBeforeStop appends a hook that runs after a shutdown is requested and before
+// any task is stopped, also when a failed task is what requested it. A nil hook
+// is ignored. Hooks run in registration order; a failure does not skip later
+// hooks.
 func AddBeforeStop(f Hook) Option {
 	return func(o *options) {
 		if f != nil {
@@ -115,12 +121,11 @@ func AddBeforeStop(f Hook) Option {
 	}
 }
 
-// AddAfterStop appends a hook that runs after Task.Stop returns, or after a
-// before-start hook failed and Start never ran. A nil hook is ignored. Use it
+// AddAfterStop appends a hook that runs after the tasks have stopped, or after a
+// before-start hook failed and they never started. A nil hook is ignored. Use it
 // to close Wire-owned clients (sql.DB, Redis) that are not themselves Tasks.
-// Hooks run in registration order; a failure does not skip later hooks. When
-// Stop consumes the whole shutdown budget, these hooks receive a short fresh
-// context instead of an already-expired one.
+// Hooks run in registration order; a failure does not skip later hooks. They
+// share what Stop has left of the shutdown timeout, and at least two seconds.
 func AddAfterStop(f Hook) Option {
 	return func(o *options) {
 		if f != nil {

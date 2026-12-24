@@ -171,11 +171,11 @@ func TestRunHandlesNilAndPanickingBuilderAndStopPanic(t *testing.T) {
 	t.Run("panicking Stop still runs afterStop", func(t *testing.T) {
 		panicErr := errors.New("stop boom")
 		var afterStopRan atomic.Bool
-		err := run(context.Background(), &mockTask{
+		err := run(context.Background(), NewApplication(&mockTask{
 			identifier: "panic-stop",
 			startFunc:  func(context.Context) error { return nil },
 			stopFunc:   func(context.Context) error { panic(panicErr) },
-		}, newOptions(WithShutdownTimeout(time.Second), AddAfterStop(func(context.Context) error {
+		}), newOptions(WithShutdownTimeout(time.Second), AddAfterStop(func(context.Context) error {
 			afterStopRan.Store(true)
 			return nil
 		})))

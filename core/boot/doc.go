@@ -1,5 +1,5 @@
-// Package boot runs a task.Task as a process: OS signals, lifecycle hooks,
-// and a shutdown deadline.
+// Package boot runs tasks as a process: OS signals, lifecycle hooks, and a
+// shutdown deadline.
 //
 // Entry points: [Run] drives an [Application] built by [NewApplication],
 // [NewStagedApplication], or [NewApplicationFromGroup]; [Option] values such
@@ -31,12 +31,27 @@
 // Importing this package has no side effects. The process timezone is the
 // host's unless main calls InitTimezone, e.g. InitTimezone(DefaultTimezone).
 //
-// Lifecycle is split on purpose. task.Group starts and stops members; Run
-// decides when to ask the application to stop (signal or task exit) and runs
-// hooks around that. Run starts from context.Background(); RunContext takes a
-// parent context whose cancellation requests the same graceful shutdown. Stop is idempotent: if the group has
-// already stopped — a one-shot job that finished — Run's Stop is a no-op and
-// after-stop hooks still run.
+// # Lifecycle
+//
+//	builder ─▶ before-start hooks ─▶ tasks Start
+//	                                     │
+//	        wait for the first of: a signal, the end of RunContext's ctx,
+//	        a task that failed, every Start returned
+//	                                     │
+//	           before-stop hooks         ▼   (up to the shutdown timeout)
+//	                  │
+//	                  ▼
+//	           tasks Stop, last stage first  (up to the shutdown timeout)
+//	                  │
+//	                  ▼
+//	           after-stop hooks ─▶ flush the logger ─▶ Run returns
+//
+// Whatever ends the wait, the same steps follow, so before-stop hooks run and
+// the shutdown timeout applies also when a task has failed. The package comment
+// of core/task shows how each task is started and stopped.
+//
+// If a before-start hook fails or RunContext's ctx ends before the tasks start,
+// only the after-stop hooks run. If the builder fails, no hook runs.
 //
 // # One-shot job
 //
@@ -44,8 +59,8 @@
 //	    return boot.NewApplication(migrateTask), nil
 //	})
 //
-// The job's Start returns, the group stops it (cleanup), Run sees completion
-// and exits. A signal during the job also Stop's it.
+// The job's Start returns, Run stops it (cleanup) and exits. A signal during the
+// job also stops it: the job's context is cancelled.
 //
 // # HTTP server and infra
 //
@@ -54,10 +69,10 @@
 //	}, boot.WithLoggerBackend(backend))
 //
 // Run waits for SIGTERM, SIGQUIT, or SIGINT (the WithShutdownSignals
-// default), then Stop; a second signal gets the operating system's default
-// action, so it can kill a hung shutdown. Concurrent stop of HTTP and a
-// consumer is fine while sql.DB stays open. Close Wire-owned clients after
-// every Task.Stop: either AddAfterStop, or:
+// default), then stops the tasks; a second signal gets the operating system's
+// default action, so it can kill a hung shutdown. Concurrent stop of HTTP and a
+// consumer is fine while sql.DB stays open. Close Wire-owned clients after the
+// tasks have stopped: either AddAfterStop, or:
 //
 //	app, cleanup, err := Initialize(conf) // wire injector
 //	if err != nil { ... }
@@ -71,12 +86,10 @@
 //
 // # Timeouts
 //
-// WithShutdownTimeout (default 30s) bounds Stop, including each member Stop
-// of an Application, capped by task.WithCleanupTimeout (also default 30s).
-// After-stop hooks share that context when Stop finishes early; if Stop
-// consumes the whole budget they get a short fresh context instead of an
-// already-expired one. The same fallback bounds waiting for Start so a
-// staged Group can still Stop earlier stages after a last-stage timeout.
+// WithShutdownTimeout (default 10s) applies once to the before-stop hooks and
+// once to stopping the tasks. Tasks still running after that are reported and
+// abandoned, so Run returns after at most about twice the timeout plus five
+// seconds, provided the hooks honour their context.
 //
 // WithShutdownSignals() with no arguments disables boot's signal handling
 // rather than subscribing to every signal.

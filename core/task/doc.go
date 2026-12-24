@@ -1,55 +1,69 @@
-// Package task is a blocking Start/Stop lifecycle for servers, workers, and
-// one-shot jobs, plus the combinators that run them.
+// Package task defines [Task], the lifecycle every server, worker and one-shot
+// job shares, and [Group], which runs several of them as one.
 //
-// Start may block until shutdown (an HTTP listener). The context is a
-// best-effort cancel: listeners typically ignore it. Stop must unblock Start,
-// and must be safe before Start, after Start has returned, concurrently, and
-// when Start failed. Group and Manager always call Stop for a task whose Start
-// was invoked.
+// Programs normally do not drive a Group themselves: they pass tasks to
+// boot.NewApplication or boot.NewStagedApplication and let boot.Run call Start
+// and Stop. This package is what they implement tasks against.
 //
-// Entry points: [NewFunc] adapts callbacks to [Task]; [NewGroup] and
-// [NewStagedGroup] build a [Group] that runs tasks to completion or until
-// stopped; [NewManager] supervises named tasks added at runtime.
+// # Lifecycle
 //
-// Two recipes cover the intended use:
+// A runner calls Start once and Stop once, and always calls Stop for a task
+// whose Start it called, also when Start has failed or returned on its own.
 //
-//   - One-shot (migrate, warmup, script): put jobs in a Group and call Start.
-//     When every Start returns, the group stops those tasks and Start returns.
-//     boot.Run is optional; it adds signals so a long job can be interrupted.
+//	runner                task
+//	  │
+//	  ├── Start(ctx) ───▶ runs; may block until shutdown
+//	  │                     │
+//	  │   (shutdown is requested, a task fails, or Start returns)
+//	  │                     │
+//	  ├── Stop(ctx) ────▶ drains; Start's ctx is still live
+//	  │◀─────────────── returns, or Stop's ctx ends
+//	  │
+//	  ├── cancel Start's ctx
+//	  │
+//	  └── wait for Start to return
 //
-//   - Process (HTTP and companions): put blocking servers in a Group, usually
-//     via boot.Run and boot.NewApplication. boot waits for a signal or parent
-//     cancel, then Stop. Database clients owned by Wire are not Tasks — close
-//     them in a boot after-stop hook, or in the injector's cleanup after Run
-//     returns. Use NewStagedGroup only when one task's Stop tears down something
-//     another task still uses while draining; last stage stops first.
+// Stop comes before the cancellation so that work in flight can finish. A task
+// that only watches Start's ctx therefore needs no Stop of its own, while a Stop
+// that waits for Start to return must first make it return.
 //
-// An external Group.Stop(ctx) with a deadline bounds member Stop to
-// min(that deadline, WithCleanupTimeout). Internal teardown (failure, parent
-// cancel, natural complete) uses WithCleanupTimeout alone (default 30s).
-// boot.WithShutdownTimeout is that external deadline when using Run.
+// # Group
 //
-// Manager is a supervisor for named tasks started later at runtime. It is not
-// the process runner; HTTP servers belong in a Group.
+// Tasks of one stage start and stop together. Stages start in order, each once
+// every Start of the previous one has returned, and stop in reverse:
+//
+//	Start:  stage 0 ──▶ stage 1 ──▶ last stage (servers block here)
+//	                                     │
+//	        Start returns: a task failed, ctx ended, or all have returned
+//	                                     │
+//	Stop:   stage 0 ◀── stage 1 ◀── last stage
+//
+//	        for each stage: Stop its tasks ─▶ cancel their Start ctx
+//	                        ─▶ wait for their Starts ─▶ previous stage
+//
+// Group.Start only starts and reports; Group.Stop is the only teardown. A Start
+// that returned, with or without an error, may leave other tasks running until
+// Stop is called.
+//
+// The ctx of Stop bounds the teardown. Tasks that did not stop in time are named
+// in the error and abandoned if they are still running shortly after, and earlier
+// stages still get a short time of their own, so Stop returns even if a task
+// never does.
 //
 // # Usage
 //
-//	import "github.com/go-sphere/sphere/core/task"
+//	import (
+//		"github.com/go-sphere/sphere/core/boot"
+//		"github.com/go-sphere/sphere/core/task"
+//	)
 //
 //	migrate := task.NewFunc("migrate", func(ctx context.Context) error {
 //		return runMigrations(ctx)
 //	}, nil)
-//	if err := task.NewGroup(migrate).Start(ctx); err != nil {
-//		return err // joined Start and Stop errors of the members
-//	}
-//
-// For a process, pass the tasks to boot.NewApplication (package
-// github.com/go-sphere/sphere/core/boot) and let boot.Run drive Start and Stop.
-// For runtime-managed workers:
-//
-//	m := task.NewManager()
-//	if err := m.StartTask(ctx, "sync", worker); err != nil {
-//		return err
-//	}
-//	defer func() { _ = m.StopAll(ctx) }()
+//	err := boot.Run(conf, func(*Config) (*boot.Application, error) {
+//		return boot.NewStagedApplication(
+//			[]task.Task{migrate},
+//			[]task.Task{httpServer, consumer},
+//		), nil
+//	})
 package task

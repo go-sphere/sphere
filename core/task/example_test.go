@@ -2,55 +2,48 @@ package task_test
 
 import (
 	"context"
-	"time"
+	"fmt"
 
 	"github.com/go-sphere/sphere/core/task"
 )
 
-// One-shot recipe: Start returns after every job has run and been stopped.
-func ExampleNewGroup() {
-	job := task.NewFunc("migrate", func(context.Context) error {
-		return nil
-	}, nil)
-	_ = task.NewGroup(job).Start(context.Background())
-}
-
-// Process recipe when drain order matters. Infra starts first and stops last;
-// HTTP starts last and stops first. Pass the group to boot.NewApplication.
+// Stages start in order and stop in reverse. boot.Run makes these two calls for
+// an application built with boot.NewStagedApplication.
 func ExampleNewStagedGroup() {
-	infra := task.NewFunc("cache-trim", func(context.Context) error {
-		return nil
-	}, nil)
-	httpSrv := task.NewFunc("http", nil, nil)
-
-	_ = task.NewStagedGroup(
-		[]task.Task{infra},
-		[]task.Task{httpSrv},
-	)
-}
-
-func ExampleNewFunc() {
-	migrate := task.NewFunc("migrate", func(context.Context) error {
-		return nil
-	}, nil)
-	_ = task.NewGroup(migrate).Start(context.Background())
-}
-
-// Supervise a worker added at runtime, then stop everything with a bounded
-// wait. The worker's Start blocks until the manager cancels its context.
-func ExampleManager() {
-	ctx := context.Background()
-	m := task.NewManager(task.WithManagerCleanupTimeout(5 * time.Second))
-
-	worker := task.NewFunc("sync", func(ctx context.Context) error {
-		<-ctx.Done()
-		return ctx.Err()
-	}, nil)
-	if err := m.StartTask(ctx, "sync", worker); err != nil {
-		return // ErrTaskAlreadyExists when "sync" is still running
+	step := func(name string) task.Task {
+		return task.NewFunc(name, func(context.Context) error {
+			fmt.Println("start", name)
+			return nil
+		}, func(context.Context) error {
+			fmt.Println("stop", name)
+			return nil
+		})
 	}
+	g := task.NewStagedGroup(
+		[]task.Task{step("database")},
+		[]task.Task{step("server")},
+	)
 
-	stopCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	_ = m.StopAll(stopCtx)
+	ctx := context.Background()
+	startErr := g.Start(ctx)
+	stopErr := g.Stop(ctx) // always, also when Start failed
+	fmt.Println(startErr, stopErr)
+	// Prints: start database, start server, stop server, stop database.
+}
+
+// A worker that watches ctx needs no stop callback: the runner cancels ctx.
+func ExampleNewFunc() {
+	jobs := make(chan string)
+	worker := task.NewFunc("worker", func(ctx context.Context) error {
+		for {
+			select {
+			case <-ctx.Done():
+				return nil
+			case job := <-jobs:
+				fmt.Println(job)
+			}
+		}
+	}, nil)
+	fmt.Println(worker.Identifier())
+	// Output: worker
 }

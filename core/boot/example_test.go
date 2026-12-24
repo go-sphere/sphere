@@ -35,7 +35,7 @@ func ExampleAddBeforeStart_readinessProbe() {
 	_ = options
 }
 
-// One-shot recipe: the job runs, the group stops it, Run returns.
+// One-shot recipe: the job runs, Run stops it and returns.
 func ExampleRun_oneShot() {
 	type conf struct{}
 	_ = boot.Run(&conf{}, func(*conf) (*boot.Application, error) {
@@ -47,7 +47,7 @@ func ExampleRun_oneShot() {
 }
 
 // HTTP and companions start concurrently. Close Wire-owned clients after
-// every Task.Stop, not as a sibling Task of the server.
+// the tasks have stopped, not as a sibling Task of the server.
 func ExampleRun_httpAndInfra() {
 	httpSrv := task.NewFunc("http", nil, nil)
 	consumer := task.NewFunc("mq", nil, nil)
@@ -55,7 +55,7 @@ func ExampleRun_httpAndInfra() {
 }
 
 // Wire injectors often return (*App, cleanup, error). Run's builder cannot
-// take the cleanup, so call it after Run returns — after every Task.Stop.
+// take the cleanup, so call it after Run returns, when the tasks have stopped.
 func ExampleRun_wireCleanup() {
 	type conf struct{}
 	app, cleanup, err := initializeExampleApp()
@@ -82,7 +82,12 @@ func ExampleRun_staged() {
 }
 
 func ExampleNewApplicationFromGroup() {
-	group := task.NewGroupWithOptions(nil, task.WithCleanupTimeout(5*time.Second))
+	migrate := task.NewFunc("migrate", nil, nil)
+	httpSrv := task.NewFunc("http", nil, nil)
+	group := task.NewStagedGroupWithOptions(
+		[][]task.Task{{migrate}, {httpSrv}},
+		task.WithStartTimeout(time.Minute),
+	)
 	_ = boot.NewApplicationFromGroup(group)
 }
 

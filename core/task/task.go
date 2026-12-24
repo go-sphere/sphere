@@ -4,27 +4,28 @@ import (
 	"context"
 )
 
-// Task is a lifecycle-managed component: a server, worker, or other
-// background operation. Group and Manager always call Stop for a task whose
-// Start was invoked, including when Start returned on its own. NewFunc builds
-// a Task from an identifier and Start/Stop callbacks when a dedicated type is
-// not needed.
+// Task is a lifecycle-managed component: a server, worker, or one-shot job.
+// The package comment shows the order in which a runner calls it. NewFunc builds
+// a Task from callbacks when a dedicated type is not needed.
 type Task interface {
-	// Identifier returns a unique identifier for this task, used in logs.
+	// Identifier names the task in logs and errors.
 	Identifier() string
 
-	// Start begins the task's operation. It may block until the task is
-	// shutting down (an HTTP listener, a ticker loop). The context is a
-	// best-effort cancellation signal: honour it when possible, but HTTP-style
-	// listeners typically ignore it and only return after Stop has closed the
-	// listener. Stop is therefore the signal that must be able to unblock Start.
-	// Returns an error if the task fails to start.
+	// Start runs the task. It may block until shutdown (an HTTP listener, a
+	// ticker loop) or return when its work is done. An error means the task
+	// failed and makes the runner shut everything down.
+	//
+	// Start must return once Stop has been called and ctx has been cancelled.
+	// Either one may be what ends it: a listener ignores ctx and returns when
+	// Stop closes it, a loop may watch only ctx. When Stop came first, Start
+	// must return promptly.
 	Start(ctx context.Context) error
 
-	// Stop gracefully shuts down the task with the given context.
-	// The context may have a deadline for shutdown completion.
-	// Stop must be idempotent and safe to call concurrently.
-	// Stop must also be safe when Start failed, returned already, or has not completed initialization.
-	// Returns an error if the task fails to stop cleanly.
+	// Stop drains the task and releases what it holds, until ctx ends. Start's
+	// ctx is still live while Stop runs, so a Stop that waits for Start to
+	// return must make it return itself.
+	//
+	// Stop must be idempotent, safe for concurrent use, and safe at any point:
+	// before Start, while Start runs, and after Start has returned or failed.
 	Stop(ctx context.Context) error
 }

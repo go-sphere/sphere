@@ -62,7 +62,7 @@ func TestCloseOwnership(t *testing.T) {
 }
 
 // TestCloseConcurrentOperations pins that Close may race with any other method.
-// task.Group cancels its members concurrently, so an in-flight request can still
+// task.Group stops the members of a stage concurrently, so an in-flight request can still
 // be writing while the cache is torn down. ristretto sets its own closed flag
 // last, after closing setBuf and the stop channel, so reaching it during that
 // window parks Set on Wait forever or panics with "send on closed channel".

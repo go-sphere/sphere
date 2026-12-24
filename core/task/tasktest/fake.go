@@ -18,8 +18,7 @@ const (
 	// matches HTTP ListenAndServe: only closing the listener returns.
 	ModeServer
 	// ModeOneshot returns from Start immediately with StartErr. Stop still
-	// runs afterwards when the task is in a Group or Manager — cleanup is not
-	// optional just because Start finished.
+	// runs afterwards: a runner stops every task it started.
 	ModeOneshot
 )
 
