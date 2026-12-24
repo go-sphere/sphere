@@ -5,12 +5,14 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
 
 	"github.com/go-sphere/httpx"
 	"github.com/go-sphere/httpx/httpxmock"
+	"github.com/go-sphere/httpx/stdx"
 	"github.com/go-sphere/sphere/storage/storageerr"
 )
 
@@ -40,6 +42,39 @@ func TestAbortWithJsonError_NilDoesNotPanic(t *testing.T) {
 	resp := errorBody(t, ctx)
 	if resp.Error != "" {
 		t.Fatalf("expected empty Error field for nil error, got %q", resp.Error)
+	}
+}
+
+func TestAbortWithJsonError_ReplacesAbandonedContentType(t *testing.T) {
+	handler := WithRecover("panic", func(ctx httpx.Context) error {
+		ctx.SetHeader("Content-Type", "text/csv")
+		switch ctx.Query("fail") {
+		case "nil":
+			AbortWithJsonError(ctx, nil)
+			return nil
+		case "panic":
+			panic("boom")
+		}
+		return errors.New("query failed")
+	})
+	engine := stdx.New()
+	engine.Group("").GET("/export", handler)
+	server, ok := engine.(http.Handler)
+	if !ok {
+		t.Fatal("stdx engine is not an http.Handler")
+	}
+
+	for _, fail := range []string{"error", "nil", "panic"} {
+		t.Run(fail, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			server.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/export?fail="+fail, nil))
+			if rec.Code != http.StatusInternalServerError {
+				t.Fatalf("status = %d, want 500", rec.Code)
+			}
+			if got := rec.Header().Get("Content-Type"); got != "application/json; charset=utf-8" {
+				t.Fatalf("Content-Type = %q for body %s", got, rec.Body)
+			}
+		})
 	}
 }
 

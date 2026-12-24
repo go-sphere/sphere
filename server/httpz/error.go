@@ -115,6 +115,9 @@ func DebugMode() bool {
 // unless err carries an explicit status. The rendered error is kept on ctx for
 // AbortedError.
 //
+// A Content-Type the handler had set describes the response it gave up, so it is
+// replaced with the JSON one.
+//
 // Its signature matches httpx.ErrorHandler, so it can be installed as an
 // engine's error handler (for example stdx.WithErrorHandler) to render errors
 // returned by middleware with the same envelope.
@@ -128,6 +131,8 @@ func AbortWithJsonError(ctx httpx.Context, err error) {
 		)
 		return
 	}
+	// Responder.JSON keeps a Content-Type that is already set.
+	ctx.SetHeader("Content-Type", "application/json; charset=utf-8")
 	if err == nil {
 		log.WarnContext(ctx.Context(), "AbortWithJsonError called with nil error")
 		_ = ctx.JSON(http.StatusInternalServerError, ErrorResponse{

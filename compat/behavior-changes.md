@@ -20,6 +20,14 @@ is measured from `v0.0.5`.
 
 ## Unreleased
 
+### Error envelopes are always labelled JSON
+
+Contract test: `TestAbortWithJsonError_ReplacesAbandonedContentType` (`server/httpz`).
+
+`httpz.AbortWithJsonError` replaces a `Content-Type` the handler set before it
+failed with `application/json; charset=utf-8`. It used to keep it, so the body
+did not match its label.
+
 ### Read-through loaders log a failed write-back
 
 Contract test: `TestGetExLogsFailedWriteBack` (`cache`).

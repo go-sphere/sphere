@@ -233,6 +233,9 @@ changelog" below points at the ones most likely to surprise an upgrade.
 
 ### Fixed
 
+- `httpz.AbortWithJsonError` labels its body `application/json` when the handler
+  had already set another `Content-Type`, as an export that fails half way does.
+  The JSON envelope used to go out as, say, `text/csv`.
 - `storage/fileserver`: an upload answers 400 instead of 500 when the client
   disconnects before the end of the body, or when the store refuses the key as
   invalid. `storage/local` fails with `storageerr.ErrFileNameInvalid` when a

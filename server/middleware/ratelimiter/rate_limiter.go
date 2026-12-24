@@ -203,17 +203,15 @@ func NewRateLimiter(key func(httpx.Context) string, createLimiter func(httpx.Con
 // every request with 500 because the cache rejects the TTL.
 //
 // The key is only as trustworthy as the engine's proxy configuration.
-// ClientIP is documented as best-effort and typically derives from
-// X-Forwarded-For, which the client sets: an adapter that trusts every peer —
-// gin, echo, and hertz do by default — lets every request claim a fresh IP and
-// receive its own full burst, so the limit stops applying at all. Worse, each
-// fabricated address takes a slot in the limiter cache, so the header becomes a
-// way to grow it.
+// An httpx engine ignores X-Forwarded-For unless WithTrustedProxies is set, so
+// behind a reverse proxy every client shares the proxy's bucket until it is. An
+// engine that trusts every peer (WithTrustedProxies("0.0.0.0/0"), or a plain gin
+// or hertz engine passed through WithEngine) lets each request claim a fresh IP
+// and its own full burst, and each made-up address takes a slot in the limiter
+// cache.
 //
-// Configure the engine's trusted proxies before relying on this
-// (WithTrustedProxies is uniform across the adapters; stdx ignores forwarding
-// headers unless it is set), or pass NewRateLimiter a key drawn from something
-// the caller cannot forge, such as an authenticated user ID.
+// Trust only your own proxies, or pass NewRateLimiter a key the caller cannot
+// forge, such as an authenticated user ID.
 func NewRateLimiterByClientIP(limit time.Duration, burst int, expire time.Duration, options ...Option) httpx.Middleware {
 	return NewRateLimiter(
 		func(ctx httpx.Context) string {
