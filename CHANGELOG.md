@@ -274,6 +274,12 @@ changelog" below points at the ones most likely to surprise an upgrade.
   middleware from recording. `docs`: the served Swagger document drops
   `schemes`. `httpz.StopServer` warns about a forced stop only when the drain
   was really cut short by the context.
+- `idgenerator` takes IDs at most 100 milliseconds ahead of the clock in a
+  burst, instead of 2 seconds. A process restarted within that time with the same
+  worker ID repeats IDs: after a burst of 100,000 and a restart one second later,
+  40% were repeated. A burst of up to about 6000 IDs is as fast as before; a
+  larger one waits for the clock (100,000 take about 1.7 seconds, not 20
+  milliseconds). The sustained rate and the ID layout are unchanged.
 - `httpz.MatchOperation` panics when an operation is not in the endpoints it is
   given. It could never match, so the auth or rate limit it selects silently did
   not run.

@@ -140,9 +140,16 @@ func install(workerID uint16, err error) {
 	global = newDefaultIdGenerator(workerID)
 }
 
+// maxLeadTicks is how many milliseconds ahead of the clock a burst may take IDs
+// from, at 59 IDs each; beyond that NextId waits for the clock. A process
+// restarted within the lead repeats IDs its predecessor issued, so it has to be
+// shorter than a restart takes. The library's default is 2000.
+const maxLeadTicks = 100
+
 func newDefaultIdGenerator(workerID uint16) *idgen.DefaultIdGenerator {
 	options := idgen.NewIdGeneratorOptions(workerID)
 	options.BaseTime = baseTimeMillis
+	options.TopOverCostCount = maxLeadTicks
 	return idgen.NewDefaultIdGenerator(options)
 }
 

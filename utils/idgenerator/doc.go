@@ -33,6 +33,14 @@
 // panic. Initialization happens once; later Init or InitFromEnv calls return
 // [ErrAlreadyInitialized].
 //
+// # Limits
+//
+// A generator issues 59 IDs per millisecond. A burst of up to about 6000 is
+// served at once by taking IDs from the next 100 milliseconds; a larger one
+// waits for the clock, so 100,000 IDs take about 1.7 seconds. Uniqueness across
+// a restart with the same worker ID therefore needs a restart that takes longer
+// than 100 milliseconds and a clock that is not set back in between.
+//
 // IDs count ticks from a fixed epoch (2023-12-31T10:00:00Z), independent of
 // time.Local. All functions are safe for concurrent use.
 package idgenerator

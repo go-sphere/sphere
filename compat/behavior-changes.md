@@ -149,6 +149,16 @@ IPv6 shares the bucket of the IPv4 address. Each address used to have its own,
 so an IPv6 client could avoid the limit by changing address. To key on something
 else, use `NewRateLimiter`.
 
+### `idgenerator` stays within 100 ms of the clock
+
+Contract test: `TestBurstStaysCloseToTheClock` (`utils/idgenerator`).
+
+A burst of more than 59 IDs per millisecond takes IDs from the time ahead of the
+clock. That lead was up to 2 seconds, and a process restarted within it with the
+same worker ID issued the same IDs again. It is now at most 100 milliseconds, so
+generating more than about 6000 IDs at once waits for the clock. IDs keep their
+layout and stay above those already issued.
+
 ### `MatchOperation` panics on an operation missing from its endpoints
 
 Contract test: `TestMatchOperationPanicsOnUnknownOperation` (`server/httpz`).

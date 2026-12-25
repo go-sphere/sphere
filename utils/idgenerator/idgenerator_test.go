@@ -112,6 +112,42 @@ func TestDistinctWorkerIDsProduceDistinctIDs(t *testing.T) {
 	}
 }
 
+// TestBurstStaysCloseToTheClock pins how far ahead of the clock IDs are taken:
+// a process restarted with the same worker ID starts at the clock again, so a
+// long lead makes it repeat its predecessor's IDs. It also pins that a burst
+// within the lead does not wait.
+func TestBurstStaysCloseToTheClock(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		// A bubble's clock starts in 2000 and moves only while everything in it
+		// is blocked, so time passes here only when the generator waits.
+		time.Sleep(25 * 366 * 24 * time.Hour)
+		start := time.Now()
+		next := NewIdGenerator(3)
+		seen := make(map[int64]bool, 50_000)
+		for i := range 50_000 {
+			id := next()
+			if seen[id] {
+				t.Fatalf("id %d issued twice", id)
+			}
+			seen[id] = true
+			if lead := id>>12 - (time.Now().UnixMilli() - baseTimeMillis); lead > 100 {
+				t.Fatalf("id #%d is %d ms ahead of the clock, want at most 100", i, lead)
+			}
+			if i == 5000 && time.Since(start) > 2*time.Millisecond {
+				t.Fatalf("a burst of 5000 waited %v", time.Since(start))
+			}
+		}
+
+		time.Sleep(100 * time.Millisecond)
+		restarted := NewIdGenerator(3)
+		for range 50_000 {
+			if id := restarted(); seen[id] {
+				t.Fatalf("id %d issued again after a restart", id)
+			}
+		}
+	})
+}
+
 func TestConcurrentIDGeneration(t *testing.T) {
 	resetGlobal(t)
 	t.Setenv("WORKER_ID", "")
