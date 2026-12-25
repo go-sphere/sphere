@@ -123,7 +123,7 @@ func AddBeforeStop(f Hook) Option {
 
 // AddAfterStop appends a hook that runs after the tasks have stopped, or after a
 // before-start hook failed and they never started. A nil hook is ignored. Use it
-// to close Wire-owned clients (sql.DB, Redis) that are not themselves Tasks.
+// to close injector-owned clients (sql.DB, Redis) that are not themselves Tasks.
 // Hooks run in registration order; a failure does not skip later hooks. They
 // share what Stop has left of the shutdown timeout, and at least two seconds.
 func AddAfterStop(f Hook) Option {

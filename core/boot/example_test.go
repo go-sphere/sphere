@@ -46,7 +46,7 @@ func ExampleRun_oneShot() {
 	})
 }
 
-// HTTP and companions start concurrently. Close Wire-owned clients after
+// HTTP and companions start concurrently. Close injector-owned clients after
 // the tasks have stopped, not as a sibling Task of the server.
 func ExampleRun_httpAndInfra() {
 	httpSrv := task.NewFunc("http", nil, nil)
@@ -54,7 +54,7 @@ func ExampleRun_httpAndInfra() {
 	_ = boot.NewApplication(httpSrv, consumer)
 }
 
-// Wire injectors often return (*App, cleanup, error). Run's builder cannot
+// Silk injectors often return (*App, cleanup, error). Run's builder cannot
 // take the cleanup, so call it after Run returns, when the tasks have stopped.
 func ExampleRun_wireCleanup() {
 	type conf struct{}

@@ -17,7 +17,7 @@ type Application struct {
 }
 
 // NewApplication groups the given tasks with task.NewGroup (concurrent start
-// and stop). For ordered drain use NewStagedApplication. Close Wire-owned
+// and stop). For ordered drain use NewStagedApplication. Close injector-owned
 // clients (sql.DB, Redis) in after-stop hooks or the injector cleanup after
 // Run returns — not as a sibling Task of the HTTP server.
 func NewApplication(tasks ...task.Task) *Application {

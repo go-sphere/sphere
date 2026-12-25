@@ -71,10 +71,10 @@
 // Run waits for SIGTERM, SIGQUIT, or SIGINT (the WithShutdownSignals
 // default), then stops the tasks; a second signal gets the operating system's
 // default action, so it can kill a hung shutdown. Concurrent stop of HTTP and a
-// consumer is fine while sql.DB stays open. Close Wire-owned clients after the
+// consumer is fine while sql.DB stays open. Close injector-owned clients after the
 // tasks have stopped: either AddAfterStop, or:
 //
-//	app, cleanup, err := Initialize(conf) // wire injector
+//	app, cleanup, err := Initialize(conf) // Silk injector
 //	if err != nil { ... }
 //	defer cleanup()
 //	err = boot.Run(conf, func(*Conf) (*boot.Application, error) {
