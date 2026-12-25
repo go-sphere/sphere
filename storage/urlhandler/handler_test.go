@@ -1,6 +1,7 @@
 package urlhandler
 
 import (
+	"errors"
 	"net/url"
 	"testing"
 )
@@ -60,7 +61,10 @@ func TestNewHandler(t *testing.T) {
 			wantErr:   true,
 		},
 		{name: "empty base", publicURL: "", wantErr: true},
-		{name: "path-only base", publicURL: "/files", wantErr: true},
+		{name: "path base", publicURL: "/files/", wantBase: "/files", wantPath: "files"},
+		{name: "root path base", publicURL: "/", wantBase: "", wantPath: ""},
+		{name: "path base with query", publicURL: "/files?v=1", wantErr: true},
+		{name: "relative path base", publicURL: "files", wantErr: true},
 		{name: "protocol-relative base", publicURL: "//cdn.example.com/assets", wantErr: true},
 		{name: "base without scheme", publicURL: "cdn.example.com/assets", wantErr: true},
 		{name: "non-http scheme", publicURL: "ftp://cdn.example.com/assets", wantErr: true},
@@ -785,6 +789,48 @@ func TestHandler_WithBasePathURL(t *testing.T) {
 			t.Errorf("ExtractKeyFromURLWithMode() = %v, want %v", got, want)
 		}
 	})
+}
+
+// TestHandler_PathBase covers files served from the page's own origin: URLs have
+// no host, and must still map back to the key they were made from.
+func TestHandler_PathBase(t *testing.T) {
+	for _, base := range []string{"/f", "/"} {
+		h, err := NewHandler(base)
+		if err != nil {
+			t.Fatalf("NewHandler(%q): %v", base, err)
+		}
+		// "f/a.png" and "f" look like the base, but have no leading slash.
+		for _, key := range []string{"a.png", "dir/100% done?#.png", "f/a.png", "f"} {
+			u := h.GenerateURL(key)
+			for _, uri := range []string{u, u + "?v=1", key} {
+				if got, err := h.ExtractKeyFromURLWithMode(uri, true); err != nil || got != key {
+					t.Errorf("base %q: ExtractKeyFromURLWithMode(%q) = %q, %v; want %q", base, uri, got, err, key)
+				}
+			}
+		}
+		for _, strict := range []bool{true, false} {
+			if _, err := h.ExtractKeyFromURLWithMode(h.GenerateURL("a")+"/%2e%2e/b", strict); !errors.Is(err, ErrInvalidKeyPath) {
+				t.Errorf("base %q: dotdot error = %v, want ErrInvalidKeyPath", base, err)
+			}
+		}
+		if _, err := h.ExtractKeyFromURLWithMode("https://other.example.com/f/a.png", true); !errors.Is(err, ErrHostVerificationFailed) {
+			t.Errorf("base %q: foreign host error = %v, want ErrHostVerificationFailed", base, err)
+		}
+	}
+
+	h, err := NewHandler("/f")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := h.GenerateURL("a.png"); got != "/f/a.png" {
+		t.Errorf("GenerateURL = %q, want /f/a.png", got)
+	}
+	if got, err := h.ExtractKeyFromURLWithMode("/f", true); err != nil || got != "" {
+		t.Errorf("the base itself = %q, %v; want an empty key", got, err)
+	}
+	if got := h.ExtractKeyFromURL("/other/a.png"); got != "other/a.png" {
+		t.Errorf("key with a leading slash = %q, want other/a.png", got)
+	}
 }
 
 // TestHandler_GenerateURLEscapesReservedCharacters pins that keys carrying

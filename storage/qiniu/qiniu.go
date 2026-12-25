@@ -85,6 +85,11 @@ func (n *Client) sdkConfig() *qiniuStorage.Config {
 // An empty MimeLimit becomes DefaultMimeLimit.
 // It returns an error unless PublicBase is an absolute http or https URL.
 func NewClient(conf Config) (*Client, error) {
+	// urlhandler accepts a path for same-origin serving, but Qiniu objects are
+	// only reachable through the bucket domain.
+	if strings.HasPrefix(conf.PublicBase, "/") {
+		return nil, fmt.Errorf("qiniu: public base %q must be an absolute http or https URL", conf.PublicBase)
+	}
 	handler, err := urlhandler.NewHandler(conf.PublicBase)
 	if err != nil {
 		return nil, err

@@ -202,10 +202,14 @@ changelog" below points at the ones most likely to surprise an upgrade.
   whose `Expires` is not in the future (and has no `max-age`) is not cached, a
   cache entry whose body is gone reads as a miss and is cleaned up, and
   `CommonCache.Delete` and `Save` honour their context while waiting for a key.
-- `fileserver.NewCDNAdapter` returns an error for a `PutBase` that is not an
-  absolute http(s) URL without query and fragment, as it does for `GetBase`. It
-  used to accept `files` or `/files` and issue upload URLs without a host.
-  `file.NewLocalFileService` is unaffected.
+- `fileserver.NewCDNAdapter` checks `PutBase` by the same rules as `GetBase`. A
+  relative base such as `files`, or one with a query or fragment, is an error; it
+  used to give broken upload URLs.
+- `urlhandler.NewHandler` accepts a path such as `/files` as well as an absolute
+  URL, and with it `fileserver` (`PutBase`, `GetBase`), `file.NewLocalFileService`
+  and `s3`: the URLs have no host, for files served from the page's own origin.
+  v0.0.8 refused such a base because `ExtractKeyFromURL("/files/a.png")` returned
+  `files/a.png`; it now returns `a.png`. `qiniu` still needs an absolute URL.
 - `storage`: an invalid client-supplied upload file name or `biz_dir` matches
   `storageerr.ErrFileNameInvalid` (400 instead of 500). `urlhandler` puts keys
   in the form `storage.NormalizeKey` gives them in both directions, so

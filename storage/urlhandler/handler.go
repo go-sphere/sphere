@@ -31,18 +31,20 @@ type Handler struct {
 	publicURL     *url.URL
 }
 
-// NewHandler creates a new URL handler with the specified public base URL,
-// such as "https://cdn.example.com/assets". A trailing slash is ignored.
-// It returns an error when public cannot be parsed, or is not an absolute
-// http or https URL with a host: keys only round-trip through
-// ExtractKeyFromURL against such a base.
+// NewHandler creates a new URL handler with the specified public base: an
+// absolute http or https URL such as "https://cdn.example.com/assets", or a
+// path such as "/files" for files served from the same origin as the page that
+// links to them. A trailing slash is ignored. Any other form, or a base with a
+// query or fragment, is an error.
 func NewHandler(public string) (*Handler, error) {
 	base, err := url.Parse(public)
 	if err != nil {
 		return nil, err
 	}
-	if (base.Scheme != "http" && base.Scheme != "https") || base.Host == "" {
-		return nil, fmt.Errorf("urlhandler: public base %q must be an absolute http or https URL", public)
+	absolute := (base.Scheme == "http" || base.Scheme == "https") && base.Host != ""
+	pathOnly := strings.HasPrefix(public, "/") && !strings.HasPrefix(public, "//")
+	if !absolute && !pathOnly {
+		return nil, fmt.Errorf("urlhandler: public base %q must be an absolute http or https URL, or a path starting with a single slash", public)
 	}
 	if base.RawQuery != "" || base.ForceQuery || base.Fragment != "" {
 		return nil, fmt.Errorf("urlhandler: public base %q must not contain query or fragment", public)
@@ -120,7 +122,9 @@ func (n *Handler) generateURL(key string) string {
 }
 
 // ExtractKeyFromURLWithMode extracts the storage key from a URL.
-// An empty uri yields "". A value without a URL scheme and without a
+// An empty uri yields "". With a path base such as "/files", a value under that
+// path is a URL: the base is stripped and the remainder is path-unescaped.
+// Any other value without a URL scheme and without a
 // protocol-relative "//host" prefix is treated as a key: its leading "/" is
 // dropped and it is returned as is. Protocol-relative URLs ("//host/...") and
 // non-HTTP(S) schemes (such as "ftp://..." or "file:///...") are rejected.
@@ -140,7 +144,8 @@ func (n *Handler) ExtractKeyFromURLWithMode(uri string, strict bool) (string, er
 	if strings.HasPrefix(uri, "//") && strings.TrimLeft(uri, "/") != "" {
 		return "", fmt.Errorf("urlhandler: protocol-relative URL %q is not supported", uri)
 	}
-	if !hasHttpScheme(uri) {
+	underPathBase := n.underPathBase(uri)
+	if !underPathBase && !hasHttpScheme(uri) {
 		if hasSchemePrefix(uri) {
 			return "", fmt.Errorf("urlhandler: unsupported URL scheme in %q", uri)
 		}
@@ -151,11 +156,13 @@ func (n *Handler) ExtractKeyFromURLWithMode(uri string, strict bool) (string, er
 	if err != nil {
 		return "", err
 	}
-	if strict {
+	switch {
+	case underPathBase: // neither side has a host to compare
+	case strict:
 		if !sameHost(u, n.publicURL) {
 			return "", ErrHostVerificationFailed
 		}
-	} else if u.Host == "" {
+	case u.Host == "":
 		return "", fmt.Errorf("urlhandler: URL %q has empty host", uri)
 	}
 	escapedPath := strings.TrimLeft(u.EscapedPath(), "/")
@@ -176,6 +183,13 @@ func (n *Handler) ExtractKeyFromURLWithMode(uri string, strict bool) (string, er
 		return "", err
 	}
 	return normalizeExtracted(strings.TrimLeft(key, "/"))
+}
+
+// underPathBase reports whether uri is the path base itself or a URL GenerateURL
+// makes from it, such as "/files/a.png" for "/files".
+func (n *Handler) underPathBase(uri string) bool {
+	return n.publicURL.Host == "" &&
+		(uri == n.publicURLBase || strings.HasPrefix(uri, n.publicURLBase+"/"))
 }
 
 // normalizeExtracted returns the key storage.NormalizeKey makes of a key read

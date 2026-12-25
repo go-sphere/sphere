@@ -35,7 +35,8 @@ type Config struct {
 	Bucket string `json:"bucket" yaml:"bucket"`
 	// UseSSL selects https for the API and for the derived PublicBase.
 	UseSSL bool `json:"use_ssl" yaml:"use_ssl"`
-	// PublicBase is the absolute http(s) base URL for GenerateURL. Empty means
+	// PublicBase is the base for GenerateURL: an absolute http(s) URL, or a path
+	// such as "/assets" that your own origin proxies to the bucket. Empty means
 	// "http(s)://Endpoint/Bucket" (path-style).
 	PublicBase string `json:"public_base" yaml:"public_base"`
 	// Dir is the prefix directory for keys created by GenerateUploadAuth.
@@ -97,7 +98,7 @@ type Client struct {
 // type has no Close. NewClient does not contact the server, so bad
 // credentials or a missing bucket surface on the first operation. It returns
 // an error for a PartSize below 5 MiB, an invalid Endpoint, or a PublicBase
-// that is not an absolute http or https URL.
+// that is neither an absolute http or https URL nor a path starting with "/".
 func NewClient(conf Config) (*Client, error) {
 	if strings.TrimSpace(conf.Bucket) == "" {
 		return nil, errors.New("s3: bucket is required")

@@ -41,7 +41,8 @@
 //
 // # Behavior
 //
-//   - PutBase and GetBase are required and must be absolute http(s) URLs.
+//   - PutBase and GetBase are required. Each is an absolute http(s) URL, or a
+//     path such as "/files" that gives same-origin URLs without a host.
 //     KeyTTL of 0 becomes 5 minutes and is also the ceiling for
 //     UploadAuthRequest.TTL.
 //   - A token is spent on its first PUT, even if storing the body fails.

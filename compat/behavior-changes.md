@@ -66,7 +66,7 @@ drop some of them silently.
 
 ### File server uploads: request errors are 400, and `PutBase` is validated
 
-Contract test: `TestFileServerUploadFailureStatus` (`storage/test`), `TestClient_OverlongNameCannotBeWritten` (`storage/local`), `TestNewCDNAdapter_ValidateDependencies` (`storage/fileserver`).
+Contract test: `TestFileServerUploadFailureStatus` (`storage/test`), `TestClient_OverlongNameCannotBeWritten` (`storage/local`), `TestNewCDNAdapter_ValidateDependencies`, `TestGenerateUploadAuth_PathBaseGivesSameOriginURLs` (`storage/fileserver`).
 
 An upload whose body breaks off, or whose key the store refuses with
 `storageerr.ErrFileNameInvalid`, answers 400; it used to answer 500. Alerts on
@@ -74,9 +74,19 @@ An upload whose body breaks off, or whose key the store refuses with
 name longer than the filesystem allows as `ErrFileNameInvalid` when writing; it
 used to return the raw I/O error.
 
-`fileserver.NewCDNAdapter` rejects a `PutBase` that is not an absolute http(s)
-URL without query and fragment. A relative one, such as `/files`, used to give
-upload URLs without a host; use the full URL.
+`fileserver.NewCDNAdapter` rejects a `PutBase` that is neither an absolute http(s)
+URL nor a path starting with `/`, or that has a query or fragment. `files` used
+to give upload URLs relative to the current page.
+
+### A path such as `/files` is a valid public base, and maps back to the key
+
+Contract test: `TestHandler_PathBase` (`storage/urlhandler`), `TestNewClientRequiresAbsolutePublicBase` (`storage/qiniu`).
+
+`urlhandler.NewHandler` accepts it, so `fileserver` and `s3` do too; v0.0.8
+refused it. Up to v0.0.7 it was accepted, but `ExtractKeyFromURL("/files/a.png")`
+returned `files/a.png`, so a value that went through the client once gained the
+base path. It now returns `a.png`. Keys stored by the old code still carry the
+extra prefix.
 
 ### Access and recovery logs carry `route` and the request context
 
@@ -1476,7 +1486,8 @@ Contract test: `storage/urlhandler`: `TestNewHandler`; `storage/qiniu`: `TestNew
 `urlhandler.NewHandler` returns an error unless the base has an http or https
 scheme and a host. A relative base generated URLs that `ExtractKeyFromURL`
 turned into a different key. qiniu with an empty or relative `PublicBase`, and
-a fileserver with a relative `GetBase`, now fail at construction.
+a fileserver with a relative `GetBase`, now fail at construction. A path starting
+with `/` is accepted again after v0.0.8; see "Unreleased".
 
 ### s3 presigned uploads require the signed Content-Type
 

@@ -40,7 +40,7 @@
 // # Behavior
 //
 //   - Empty PublicBase is derived as http(s)://Endpoint/Bucket; an explicit
-//     one must be an absolute http(s) URL.
+//     one is an absolute http(s) URL, or a path that your origin proxies.
 //   - Content-Type on upload comes from the key's extension.
 //   - UploadFile sends a body of up to Config.PartSize with one PutObject and
 //     a longer one as a multipart upload, holding at most one part in memory.

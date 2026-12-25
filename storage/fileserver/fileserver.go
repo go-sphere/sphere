@@ -28,11 +28,12 @@ import (
 // KeyTTL of 0 becomes 5 minutes and is also the ceiling for
 // UploadAuthRequest.TTL.
 type Config struct {
-	// PutBase is the absolute http(s) URL where RegisterFileUploader's router
-	// is mounted; upload URLs are PutBase joined with a one-time token.
+	// PutBase is where RegisterFileUploader's router is mounted: an absolute
+	// http(s) URL, or a path such as "/files" when clients load it from the same
+	// origin. Upload URLs are PutBase joined with a one-time token.
 	PutBase string `json:"put_base" yaml:"put_base"`
-	// GetBase is the absolute http(s) public base URL where
-	// RegisterFileDownloader's router is mounted; GenerateURL joins keys onto it.
+	// GetBase is where RegisterFileDownloader's router is mounted, in the same
+	// forms as PutBase; GenerateURL joins keys onto it.
 	GetBase string `json:"get_base" yaml:"get_base"`
 	// KeyTTL is how long a one-time upload token stays valid, and also the
 	// ceiling for UploadAuthRequest.TTL. A non-positive value falls back to defaultKeyTTL.
@@ -78,8 +79,8 @@ const uploadTokenNamespace = "sphere-upload-token"
 
 // NewCDNAdapter constructs a FileServer that wraps store with one-time PUT
 // tokens stored in cache under the "sphere-upload-token:" key prefix. PutBase, GetBase, cache, and store are required;
-// a missing one, or a base that is not an absolute http(s) URL without query
-// and fragment, is an error. A non-positive KeyTTL becomes
+// a missing one, or a base that is neither an absolute http(s) URL nor a path
+// starting with "/", or has a query or fragment, is an error. A non-positive KeyTTL becomes
 // 5 minutes. The cache stays owned by the caller unless WithOwnedCache is
 // given (including closing an owned cache if construction fails). It is not a CDN or S3 driver; the name is historical.
 func NewCDNAdapter(conf Config, cache cache.ByteCache, store storage.Storage, options ...Option) (*FileServer, error) {

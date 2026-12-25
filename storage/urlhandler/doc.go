@@ -18,7 +18,8 @@
 //
 // # Rules
 //
-//   - The public base must be an absolute http or https URL with a host.
+//   - The public base must be an absolute http or https URL with a host, or a
+//     path such as "/files" for same-origin URLs.
 //   - GenerateURL ignores the params argument that storage.URLHandler allows.
 //   - Keys that already start with http:// or https:// are returned unchanged
 //     by GenerateURL.

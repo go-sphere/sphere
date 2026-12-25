@@ -124,13 +124,13 @@ func TestNewCDNAdapter_ValidateDependencies(t *testing.T) {
 	})
 
 	t.Run("relative get base", func(t *testing.T) {
-		_, err := NewCDNAdapter(Config{PutBase: "https://example.com", GetBase: "/files"}, newCache(t), noopStorage{})
+		_, err := NewCDNAdapter(Config{PutBase: "https://example.com", GetBase: "files"}, newCache(t), noopStorage{})
 		if err == nil {
 			t.Fatal("expected error, got nil")
 		}
 	})
 
-	for _, base := range []string{"/files", "files", "ftp://example.com", "://bad", "https://example.com/up?a=b"} {
+	for _, base := range []string{"files", "//example.com/files", "ftp://example.com", "://bad", "https://example.com/up?a=b"} {
 		t.Run("invalid put base "+base, func(t *testing.T) {
 			_, err := NewCDNAdapter(Config{PutBase: base, GetBase: "https://example.com"}, newCache(t), noopStorage{})
 			if err == nil {
@@ -141,7 +141,7 @@ func TestNewCDNAdapter_ValidateDependencies(t *testing.T) {
 
 	t.Run("owned cache closed on error", func(t *testing.T) {
 		c := memory.NewByteCache()
-		_, err := NewCDNAdapter(Config{PutBase: "https://example.com", GetBase: "/files"}, c, noopStorage{}, nil, WithOwnedCache())
+		_, err := NewCDNAdapter(Config{PutBase: "https://example.com", GetBase: "files"}, c, noopStorage{}, nil, WithOwnedCache())
 		if err == nil {
 			t.Fatal("expected error, got nil")
 		}
@@ -321,6 +321,32 @@ func TestGenerateUploadAuth_UsesSeparatedPutAndGetBase(t *testing.T) {
 
 // TestGenerateUploadAuth_TokenTTL pins that a token lives for Config.KeyTTL and
 // that a request may shorten that but not extend it.
+func TestGenerateUploadAuth_PathBaseGivesSameOriginURLs(t *testing.T) {
+	tokens := memory.NewByteCache()
+	t.Cleanup(func() { _ = tokens.Close() })
+	adapter, err := NewCDNAdapter(Config{
+		PutBase:      "/f",
+		GetBase:      "/f",
+		UploadNaming: storage.UploadNamingStrategyOriginal,
+	}, tokens, noopStorage{}, WithCreateFileKey(func(context.Context) (string, error) { return "token", nil }))
+	if err != nil {
+		t.Fatalf("NewCDNAdapter: %v", err)
+	}
+	auth, err := adapter.GenerateUploadAuth(context.Background(), storage.UploadAuthRequest{Dir: "avatar", FileName: "a.png"})
+	if err != nil {
+		t.Fatalf("GenerateUploadAuth: %v", err)
+	}
+	if auth.Authorization.Value != "/f/token" {
+		t.Errorf("upload URL = %q, want /f/token", auth.Authorization.Value)
+	}
+	if auth.File.URL != "/f/avatar/a.png" {
+		t.Errorf("download URL = %q, want /f/avatar/a.png", auth.File.URL)
+	}
+	if key := adapter.ExtractKeyFromURL(auth.File.URL); key != auth.File.Key {
+		t.Errorf("ExtractKeyFromURL(%q) = %q, want %q", auth.File.URL, key, auth.File.Key)
+	}
+}
+
 func TestGenerateUploadAuth_TokenTTL(t *testing.T) {
 	for _, tc := range []struct{ request, want time.Duration }{
 		{0, time.Minute},

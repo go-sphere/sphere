@@ -39,8 +39,9 @@ func NewWebServer(engine httpx.Engine, storage *fileserver.FileServer) *Web {
 
 // LocalFileServiceConfig configures a local-disk fileserver adapter.
 // RootDir is the filesystem root; PublicBase is the public URL prefix for both upload and download.
-// RootDir is required and is created if missing. PublicBase must be an absolute
-// URL of the Web engine's root, such as "https://files.example.com/".
+// RootDir is required and is created if missing. PublicBase must address the Web
+// engine's root: an absolute URL such as "https://files.example.com/", or a path
+// such as "/files" when a proxy on the page's origin forwards it there.
 type LocalFileServiceConfig struct {
 	RootDir    string `json:"root_dir" yaml:"root_dir"`
 	PublicBase string `json:"public_base" yaml:"public_base"`
