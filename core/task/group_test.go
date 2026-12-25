@@ -160,7 +160,9 @@ func TestGroupCancelsStartCtxAfterStop(t *testing.T) {
 		if err := g.Stop(t.Context()); err != nil {
 			t.Fatalf("Stop: %v", err)
 		}
-		<-done
+		if err := <-done; err != nil {
+			t.Errorf("Start = %v, want nil", err)
+		}
 		synctest.Wait()
 		l.want(t, "4s last stopped", "4s last ctx cancelled", "5s early stopped", "5s early ctx cancelled")
 	})
@@ -271,7 +273,9 @@ func TestGroupLifecycleState(t *testing.T) {
 		if err := g.Stop(t.Context()); err != nil {
 			t.Fatalf("Stop: %v", err)
 		}
-		<-done
+		if err := <-done; err != nil {
+			t.Errorf("Start = %v, want nil", err)
+		}
 		if !g.IsStarted() || !g.IsStopped() {
 			t.Error("a stopped group is not started and stopped")
 		}
