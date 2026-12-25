@@ -221,6 +221,12 @@ changelog" below points at the ones most likely to surprise an upgrade.
   in the form `storage.NormalizeKey` gives them in both directions, so
   `ExtractKeyFromURL` equals the key `UploadFile` returned and
   `GenerateURL("a/./b")` is the URL of `a/b`.
+- `ratelimiter.NewRateLimiterByClientIP` limits IPv6 clients per /64 instead of
+  per address, which an IPv6 client can change at will.
+- `logger`: a request that failed because its client disconnected
+  (`context.Canceled`) is logged at Info instead of Error.
+- `cors.NewCORS` rejects credentials with a wildcard that ends the host
+  (`https://example.*`), which also matches `https://example.evil.com`.
 - `cors`: Allow-Methods, Allow-Headers and Max-Age are sent on preflight
   responses only, Expose-Headers on actual responses only, and a request whose
   origin is not allowed gets only `Vary`. A sub-second `WithMaxAge` omits the
@@ -252,6 +258,9 @@ changelog" below points at the ones most likely to surprise an upgrade.
 
 ### Fixed
 
+- `logger`: control characters in the request path are escaped in the message of
+  an access entry. A path with an encoded line break could forge a log line on a
+  console encoder, which writes messages as they are.
 - `httpz.AbortWithJsonError` labels its body `application/json` when the handler
   had already set another `Content-Type`, as an export that fails half way does.
   The JSON envelope used to go out as, say, `text/csv`.

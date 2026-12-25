@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/netip"
 	"sync/atomic"
 	"time"
 
@@ -189,13 +190,18 @@ func NewRateLimiter(key func(httpx.Context) string, createLimiter func(httpx.Con
 	}
 }
 
-// NewRateLimiterByClientIP rate limits per client IP, keyed on
-// httpx.Context.ClientIP.
+// NewRateLimiterByClientIP rate limits per client IP, as reported by
+// httpx.Context.ClientIP. IPv6 addresses are limited per /64, which is what one
+// client usually holds: it could otherwise take a fresh burst from every
+// address in it. An IPv4 address mapped into IPv6 counts as the IPv4 address.
 //
 // Each IP gets rate.NewLimiter(rate.Every(limit), burst): one token is added
 // every limit (for example time.Second/10 allows 10 requests per second on
 // average) and up to burst requests may pass at once. expire is the cache TTL
-// of each IP's limiter, as described on NewRateLimiter.
+// of each IP's limiter, as described on NewRateLimiter. Keep it well above
+// limit*burst, the time an empty bucket takes to refill: the limiter that
+// replaces an expired one starts full, so a shorter expire lets through more
+// than the configured rate.
 //
 // The arguments are passed through as given: a non-positive limit means no
 // limit at all (rate.Every reports rate.Inf), a non-positive burst with a
@@ -215,11 +221,29 @@ func NewRateLimiter(key func(httpx.Context) string, createLimiter func(httpx.Con
 func NewRateLimiterByClientIP(limit time.Duration, burst int, expire time.Duration, options ...Option) httpx.Middleware {
 	return NewRateLimiter(
 		func(ctx httpx.Context) string {
-			return ctx.ClientIP()
+			return clientKey(ctx.ClientIP())
 		},
 		func(ctx httpx.Context) (*rate.Limiter, time.Duration) {
 			return rate.NewLimiter(rate.Every(limit), burst), expire
 		},
 		options...,
 	)
+}
+
+// clientKey is the bucket of a client address: the /64 of an IPv6 address, any
+// other string as it is.
+func clientKey(ip string) string {
+	addr, err := netip.ParseAddr(ip)
+	if err != nil {
+		return ip
+	}
+	addr = addr.Unmap()
+	if addr.Is4() {
+		return addr.String()
+	}
+	prefix, err := addr.Prefix(64)
+	if err != nil {
+		return ip
+	}
+	return prefix.String()
 }

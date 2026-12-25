@@ -9,6 +9,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/go-sphere/httpx"
@@ -565,4 +566,58 @@ func TestNewRateLimiterDefaultMapCacheDeterministicAndTrims(t *testing.T) {
 			t.Fatalf("second immediate request for %s was not rate limited", ip)
 		}
 	}
+}
+
+// An IPv6 client usually holds a whole /64 and can pick any address in it, so
+// it must not get a fresh bucket per address.
+func TestNewRateLimiterByClientIPGroupsAddresses(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name, first, second string
+		shared              bool
+	}{
+		{"same IPv6 /64", "2001:db8:1:1::1", "2001:db8:1:1:ffff::2", true},
+		{"different IPv6 /64", "2001:db8:1:1::1", "2001:db8:1:2::1", false},
+		{"same /64 with zones", "fe80::1%en0", "fe80::2%en1", true},
+		{"IPv4 mapped into IPv6", "::ffff:203.0.113.1", "203.0.113.1", true},
+		{"different mapped IPv4", "::ffff:203.0.113.1", "::ffff:203.0.113.2", false},
+		{"different IPv4", "203.0.113.1", "203.0.113.2", false},
+		{"not an address", "unix", "other", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			mw := NewRateLimiterByClientIP(time.Hour, 1, time.Hour)
+			next := &httpxmock.Handler{}
+			if err := httpxmock.Run(clientIPContext(tc.first), next.Handle, mw); err != nil {
+				t.Fatalf("first request: %v", err)
+			}
+			err := httpxmock.Run(clientIPContext(tc.second), next.Handle, mw)
+			if limited := err != nil; limited != tc.shared {
+				t.Fatalf("second address limited = %v (%v), want %v", limited, err, tc.shared)
+			}
+		})
+	}
+}
+
+// Expired limiters are reclaimed by the requests that create new ones; without
+// that, every key ever seen would stay in the default cache.
+func TestRateLimiterReclaimsExpiredKeys(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var opts *options
+		mw := NewRateLimiterByClientIP(time.Second, 1, time.Second, func(o *options) { opts = o })
+		next := &httpxmock.Handler{}
+		for i := range 10 {
+			if err := httpxmock.Run(clientIPContext(fmt.Sprintf("203.0.113.%d", i)), next.Handle, mw); err != nil {
+				t.Fatal(err)
+			}
+		}
+		time.Sleep(2 * defaultTrimInterval)
+		if err := httpxmock.Run(clientIPContext("203.0.113.100"), next.Handle, mw); err != nil {
+			t.Fatal(err)
+		}
+		if got := opts.defaultMap.Count(); got != 1 {
+			t.Fatalf("resident limiters = %d, want only the live one", got)
+		}
+	})
 }

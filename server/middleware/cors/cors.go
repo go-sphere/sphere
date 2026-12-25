@@ -80,7 +80,9 @@ func WithMaxAge(ttl time.Duration) Option {
 // policy. List explicit origins or constrain the wildcard to a concrete host
 // such as "https://*.example.com" or "http://localhost:*". A wildcard that runs
 // into the label after it ("https://*example.com") is unbounded too, because it
-// also matches "evilexample.com".
+// also matches "evilexample.com", and so is one that ends the host
+// ("https://example.*", "http://192.168.1.*"), because it also matches
+// "example.evil.com".
 var ErrWildcardWithCredentials = errors.New("cors: \"*\" cannot be combined with AllowCredentials; list explicit origins")
 
 // NewCORS creates an httpx middleware that applies configurable CORS headers.
@@ -261,7 +263,7 @@ func (c *config) apply(method, origin, reqHeaders string, setHeader func(string,
 }
 
 // hasUnboundedWildcardOrigin reports whether any configured origin contains a
-// wildcard without any fixed (wildcard-free) domain label in its host.
+// wildcard that an arbitrary domain can match.
 func (c *config) hasUnboundedWildcardOrigin() bool {
 	return slices.ContainsFunc(c.allowOrigins, isUnboundedWildcardOrigin)
 }
@@ -292,7 +294,8 @@ func isUnboundedWildcardOrigin(allowed string) bool {
 	} else {
 		host = rest
 	}
-	if host == "" {
+	// A host that ends in a wildcard ("example.*") matches "example.evil.com".
+	if host == "" || strings.HasSuffix(host, "*") {
 		return true
 	}
 	// A wildcard glued to the label after it ("*example.com") matches

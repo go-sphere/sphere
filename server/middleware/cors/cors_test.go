@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-sphere/httpx"
 	"github.com/go-sphere/httpx/httpxmock"
 )
 
@@ -416,5 +417,36 @@ func TestNewCORSRejectsBroadWildcardsWithCredentials(t *testing.T) {
 		if _, err := NewCORS(WithAllowOrigins(pattern), WithAllowCredentials(true)); err != nil {
 			t.Errorf("NewCORS(%q, credentials=true) unexpected err = %v", pattern, err)
 		}
+	}
+}
+
+// A wildcard that ends the host matches any suffix, so "https://example.*" also
+// matches "https://example.evil.com".
+func TestNewCORSRejectsTrailingHostWildcardWithCredentials(t *testing.T) {
+	t.Parallel()
+
+	for _, pattern := range []string{"https://example.*", "example.*", "http://192.168.1.*:3000", "https://*.example.*"} {
+		if _, err := NewCORS(WithAllowOrigins(pattern), WithAllowCredentials(true)); !errors.Is(err, ErrWildcardWithCredentials) {
+			t.Errorf("NewCORS(%q, credentials) err = %v, want ErrWildcardWithCredentials", pattern, err)
+		}
+		if _, err := NewCORS(WithAllowOrigins(pattern)); err != nil {
+			t.Errorf("NewCORS(%q) err = %v, want it accepted without credentials", pattern, err)
+		}
+	}
+}
+
+func TestCORSEmptyMethodListAdvertisesOptions(t *testing.T) {
+	t.Parallel()
+
+	mw, err := NewCORS(WithAllowOrigins("https://app.example.com"), WithAllowMethods())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := newRequestContext(http.MethodOptions, map[string]string{"Origin": "https://app.example.com"})
+	if err := httpxmock.Run(ctx, func(httpx.Context) error { return nil }, mw); err != nil {
+		t.Fatal(err)
+	}
+	if got := ctx.Result().Header.Get("Access-Control-Allow-Methods"); got != http.MethodOptions {
+		t.Fatalf("Access-Control-Allow-Methods = %q, want %q", got, http.MethodOptions)
 	}
 }

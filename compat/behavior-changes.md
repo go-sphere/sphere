@@ -102,6 +102,34 @@ implement only `log.BaseLogger` are unaffected. Loggers from the `log` package
 now also append attrs attached with `log.ContextWithAttrs` to `*Context`
 entries; nothing attaches attrs unless `requestid.New` or the caller does.
 
+### Access log: escaped message, and a client that left is not an Error
+
+Contract test: `TestLogEscapesControlCharactersInMessage`, `TestLogLevelOfCanceledRequest` (`server/middleware/logger`).
+
+The message of an access entry is the request path with its control characters
+escaped; a line break in the path used to start a new line on a console encoder.
+The `path` attr is unchanged. A request that fails with `context.Canceled`
+because its client disconnected is logged at Info instead of Error, with the same
+status and `error` attr.
+
+### `NewRateLimiterByClientIP` limits IPv6 clients per /64
+
+Contract test: `TestNewRateLimiterByClientIPGroupsAddresses` (`server/middleware/ratelimiter`).
+
+All addresses of one IPv6 /64 share a bucket, and an IPv4 address mapped into
+IPv6 shares the bucket of the IPv4 address. Each address used to have its own,
+so an IPv6 client could avoid the limit by changing address. To key on something
+else, use `NewRateLimiter`.
+
+### CORS refuses credentials with a wildcard that ends the host
+
+Contract test: `TestNewCORSRejectsTrailingHostWildcardWithCredentials` (`server/middleware/cors`).
+
+`cors.NewCORS` returns `ErrWildcardWithCredentials` for `WithAllowCredentials(true)`
+with an origin such as `https://example.*` or `http://192.168.1.*:3000`, which
+also match `https://example.evil.com` and `http://192.168.1.evil.com:3000`. List
+the origins instead. A port wildcard (`http://localhost:*`) is still accepted.
+
 ### `task.Group.Start` leaves the teardown to `Stop`
 
 Contract test: `core/task`: `TestGroupStartReportsFailureWithoutStopping`, `TestGroupCompletion`, `TestGroupStartContextEnds`, `TestGroupStartReturnsAfterTeardown`.

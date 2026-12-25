@@ -30,8 +30,9 @@
 //     cross-origin reads. "*" allows any origin; patterns such as
 //     "https://*.example.com" or a bare host ("app.example.com") echo the
 //     matching request origin.
-//   - A bare "*", or another wildcard pattern with no fixed host label, combined with credentials is rejected at construction with
-//     [ErrWildcardWithCredentials].
+//   - A bare "*", or another wildcard pattern that an arbitrary domain can match
+//     ("https://*example.com", "https://example.*"), combined with credentials
+//     is rejected at construction with [ErrWildcardWithCredentials].
 //   - Default methods are GET, POST, PUT, DELETE, PATCH, and OPTIONS. Without
 //     WithAllowHeaders the requested headers are echoed, or a default list when
 //     the request names none.

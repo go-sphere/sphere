@@ -37,6 +37,11 @@ type Claims[T UID] interface {
 // already removed by the caller. Auth middleware treats claims returned with a
 // nil error as authenticated, so an implementation must return an error for
 // any token it does not trust (malformed, wrongly signed, or expired).
+//
+// Auth middleware answers an error without a status as 401. An implementation
+// that needs a database or cache should return its outages with a status of
+// their own (httpx.InternalServerError), or clients take them for a bad token
+// and log the user out.
 type Parser[I UID, T Claims[I]] interface {
 	ParseToken(ctx context.Context, token string) (T, error)
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"slices"
@@ -734,5 +735,72 @@ func TestNewQueryOptions(t *testing.T) {
 	}
 	if got, ok := queryOf(t, target, WithQueryKeys("q"), nil); !ok || got != "q=a+b" {
 		t.Errorf("nil option: query = %q, %v; want q=a+b", got, ok)
+	}
+}
+
+// The path is client controlled and decoded, and a console encoder writes the
+// message as it is, so a line break in it would forge an entry.
+func TestLogEscapesControlCharactersInMessage(t *testing.T) {
+	t.Parallel()
+
+	for target, want := range map[string]string{
+		"/a%0a2026%09error%1b[31m":   "/a" + "\\n2026" + "\\terror" + "\\x1b[31m",
+		"/files/%E6%8A%A5%20%22x%5C": "/files/报 \"x\\",
+	} {
+		rec := &recordingLogger{}
+		ctx := httpxmock.NewRequest(http.MethodGet, target, nil)
+		if err := httpxmock.Run(ctx, func(httpx.Context) error { return nil }, Log(rec)); err != nil {
+			t.Fatal(err)
+		}
+		if got := rec.entries[0].msg; got != want {
+			t.Errorf("%s: message = %q, want %q", target, got, want)
+		}
+		if got := requireAttr(t, rec.entries[0].attrs, "path").String(); got != ctx.Path() {
+			t.Errorf("%s: path attr = %q, want the path as received %q", target, got, ctx.Path())
+		}
+	}
+}
+
+// Only the client's own cancellation is not a server failure: a context the
+// service cancelled itself, and a deadline, stay at Error.
+func TestLogLevelOfCanceledRequest(t *testing.T) {
+	t.Parallel()
+
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+	expired, cancelExpired := context.WithTimeout(t.Context(), 0)
+	defer cancelExpired()
+	render := func(c httpx.Context) error {
+		httpz.AbortWithJsonError(c, fmt.Errorf("query: %w", context.Canceled))
+		return nil
+	}
+
+	for _, tc := range []struct {
+		name string
+		ctx  context.Context
+		next httpx.Handler
+		want log.Level
+	}{
+		{"client left, error returned", canceled, func(c httpx.Context) error { return c.Context().Err() }, log.LevelInfo},
+		{"client left, error rendered by a wrapper", canceled, render, log.LevelInfo},
+		{"client left, unrelated failure", canceled, func(httpx.Context) error { return errors.New("boom") }, log.LevelError},
+		{"canceled inside the service", t.Context(), render, log.LevelError},
+		{"canceled context set by an inner layer", t.Context(), func(c httpx.Context) error {
+			c.SetContext(canceled)
+			return context.Canceled
+		}, log.LevelError},
+		{"deadline", expired, func(c httpx.Context) error { return c.Context().Err() }, log.LevelError},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := &recordingLogger{}
+			_ = httpxmock.Run(accessRequest(tc.ctx), tc.next, Log(rec))
+			got := rec.entries[0]
+			if got.level != tc.want {
+				t.Errorf("level = %v, want %v", got.level, tc.want)
+			}
+			if !hasAttr(got.attrs, "error") {
+				t.Error("missing error attr")
+			}
+		})
 	}
 }

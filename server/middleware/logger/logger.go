@@ -1,10 +1,15 @@
 package logger
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
+	"strconv"
+	"strings"
 	"time"
+	"unicode"
 
 	"github.com/go-sphere/httpx"
 	"github.com/go-sphere/sphere/log"
@@ -88,10 +93,11 @@ func Log(lg log.BaseLogger) httpx.Middleware {
 // The level follows the status the client receives: Error for 5xx, Info
 // otherwise, so a 404 or a 401 is not an Error entry while a 500 is, whether the
 // chain returned an error (which is still returned to the caller) or a handler
-// wrapper rendered it. An error, from either source, is the error attr. Each
-// entry includes status, method, path, query,
-// client IP, user-agent, and latency; the message is the request path. Path and
-// query are captured before the chain runs. The route attr is the matched
+// wrapper rendered it. A request that failed with context.Canceled because its
+// client went away is Info as well, whatever the status. An error, from either
+// source, is the error attr. Each entry includes status, method, path, query,
+// client IP, user-agent, and latency; the message is the request path, with
+// control characters escaped. Path and query are captured before the chain runs. The route attr is the matched
 // pattern (FullPath), or UnmatchedRoute when none matched, so it is safe as a
 // metrics-style label. When lg implements log.ContextLogger the entry is
 // written with InfoContext or ErrorContext using the request's context. When
@@ -117,6 +123,9 @@ func New(lg log.BaseLogger, opts ...Option) httpx.Middleware {
 	return func(next httpx.Handler) httpx.Handler {
 		return func(ctx httpx.Context) error {
 			start := time.Now()
+			// Held from here: an inner layer may replace the request context with
+			// one it cancels itself, as the deadline middleware does.
+			reqCtx := ctx.Context()
 			// Capture path and query before the chain: downstream middleware can
 			// rewrite the request URL the same way gin-contrib/zap snapshots them
 			// first.
@@ -162,13 +171,25 @@ func New(lg log.BaseLogger, opts ...Option) httpx.Middleware {
 				attrs = append(attrs, log.Err(err))
 			}
 			level := log.LevelInfo
-			if status >= http.StatusInternalServerError {
+			clientLeft := errors.Is(err, context.Canceled) && errors.Is(reqCtx.Err(), context.Canceled)
+			if status >= http.StatusInternalServerError && !clientLeft {
 				level = log.LevelError
 			}
-			logWith(lg, ctx, level, path, attrs)
+			logWith(lg, ctx, level, escapeControl(path), attrs)
 			return chainErr
 		}
 	}
+}
+
+// escapeControl escapes a string that holds control characters as a Go string
+// literal would. A console encoder writes the message as it is, and a line
+// break decoded from the path would forge a log entry.
+func escapeControl(s string) string {
+	if !strings.ContainsFunc(s, unicode.IsControl) {
+		return s
+	}
+	quoted := strconv.Quote(s)
+	return quoted[1 : len(quoted)-1]
 }
 
 // responseStatus reports the status the client will see. Where the response is
@@ -190,7 +211,9 @@ func responseStatus(ctx httpx.Context, err error) int {
 // error envelope via httpz.AbortWithJsonError, unless the response is already
 // committed, in which case nothing more is written. The middleware returns nil,
 // so enclosing middleware sees a successful chain; use RecoveryLogErr to
-// surface the panic as an error. When lg implements log.ContextLogger the entry
+// surface the panic as an error. A response cut short by a panic while it was
+// being streamed still ends normally on the wire, so its client cannot tell it
+// from a complete one. When lg implements log.ContextLogger the entry
 // is written with ErrorContext using the request's context. Like
 // httpz.WithRecover, it re-panics http.ErrAbortHandler without logging it, so
 // net/http can drop the connection.

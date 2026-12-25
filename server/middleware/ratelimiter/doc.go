@@ -5,7 +5,7 @@
 // [NewRateLimiter] takes a key function and a limiter factory; one limiter is
 // created per key on first use and kept in an in-process cache for the TTL the
 // factory returns. [NewRateLimiterByClientIP] is the shortcut keyed on the
-// client IP.
+// client IP, with IPv6 clients grouped per /64.
 //
 // # Usage
 //
