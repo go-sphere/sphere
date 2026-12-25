@@ -589,6 +589,10 @@ func addAttrDepth(dst map[string]any, attr log.Attr, depth int, budget *int) {
 	if attr.Key == "" {
 		return
 	}
+	if value.Kind() == slog.KindString {
+		dst[attr.Key] = capture(value.String())
+		return
+	}
 	dst[attr.Key] = renderValue(value.Any())
 }
 

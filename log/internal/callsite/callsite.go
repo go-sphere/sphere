@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"runtime"
 	"strings"
+	"sync"
 )
 
 type marker struct{}
@@ -28,38 +29,29 @@ func FrameSkip() (frame runtime.Frame, skip int, ok bool) {
 	return findFrame(3)
 }
 
-func findFrame(callersSkip int) (frame runtime.Frame, skip int, ok bool) {
-	var stackBuf [16]uintptr
-	n := runtime.Callers(callersSkip, stackBuf[:])
-	frames := runtime.CallersFrames(stackBuf[:n])
-	for {
-		f, more := frames.Next()
-		if !inTree(f.Function) {
-			return f, skip, true
-		}
-		skip++
-		if !more {
-			break
-		}
-	}
-	if n < len(stackBuf) {
-		return runtime.Frame{}, 0, false
-	}
+// inside remembers the program counters found to be in the log tree. Resolving
+// one to its function is most of the cost of finding the caller, and they are
+// only as many as the tree has call instructions.
+var inside sync.Map // uintptr -> struct{}
 
-	pcs := make([]uintptr, 32)
+func findFrame(callersSkip int) (frame runtime.Frame, skip int, ok bool) {
+	// Enough for a direct call, a slog call and a couple of wrapping backends;
+	// unwinding frames nobody looks at is not free.
+	var stackBuf [8]uintptr
+	pcs := stackBuf[:]
 	for {
-		skip = 0
 		n := runtime.Callers(callersSkip, pcs)
-		frames := runtime.CallersFrames(pcs[:n])
-		for {
-			f, more := frames.Next()
+		// Callers returns one program counter for each logical frame, inlined
+		// ones included, so each can be resolved by itself.
+		for i, pc := range pcs[:n] {
+			if _, ok := inside.Load(pc); ok {
+				continue
+			}
+			f, _ := runtime.CallersFrames(pcs[i : i+1]).Next()
 			if !inTree(f.Function) {
-				return f, skip, true
+				return f, i, true
 			}
-			skip++
-			if !more {
-				break
-			}
+			inside.Store(pc, struct{}{})
 		}
 		if n < len(pcs) {
 			return runtime.Frame{}, 0, false

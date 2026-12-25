@@ -41,16 +41,15 @@ func (h *slogHandler) Enabled(_ context.Context, level slog.Level) bool {
 }
 
 func (h *slogHandler) Handle(ctx context.Context, r slog.Record) error {
-	attrs := make([]Attr, 0, r.NumAttrs())
+	last := len(h.scopes) - 1
+	attrs := make([]Attr, 0, len(h.scopes[last].attrs)+r.NumAttrs())
+	attrs = append(attrs, h.scopes[last].attrs...)
 	r.Attrs(func(a Attr) bool {
 		attrs = append(attrs, a)
 		return true
 	})
-	for _, scope := range slices.Backward(h.scopes) {
-		attrs = slices.Concat(scope.attrs, attrs)
-		if scope.group != "" {
-			attrs = []Attr{Group(scope.group, attrs...)}
-		}
+	for i := last; i > 0; i-- {
+		attrs = append(slices.Clip(h.scopes[i-1].attrs), Group(h.scopes[i].group, attrs...))
 	}
 	h.backend.Log(ctx, levelFromSlog(r.Level), r.Message, withContextAttrs(ctx, attrs)...)
 	return nil
