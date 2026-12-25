@@ -88,9 +88,8 @@ func MergeAttrs(base []Attr, explicit []Attr) []Attr {
 // WrapBackendWithContextMerge returns a backend that calls extractor on the
 // Log context and merges the result before the explicit attrs, which win on
 // key collisions (see MergeAttrs). If backend or extractor is nil it returns
-// backend unchanged. The wrapper keeps the extractor across With, forwards
-// Sync, and implements Close and SlogBackend by forwarding to the wrapped
-// backend. Only the Context logging methods carry a caller context; the others
+// backend unchanged. The wrapper keeps the extractor across With, forwards Sync
+// and Close to the wrapped backend, and bridges slog when that one does. Only the Context logging methods carry a caller context; the others
 // pass context.Background to the extractor.
 func WrapBackendWithContextMerge(backend Backend, extractor ContextAttrExtractor) Backend {
 	if isNilBackend(backend) || extractor == nil {
@@ -148,12 +147,10 @@ func (b *contextMergeBackend) Close() error {
 	return nil
 }
 
-// SlogLogger forwards to the wrapped backend's slog bridge, or returns
-// slog.Default() when it has none, so installing the result leaves slog
-// unchanged. Records logged through it do not pass through the extractor.
+// SlogLogger implements SlogBackend: when the wrapped backend has an slog
+// bridge it returns a logger on [NewSlogHandler] whose records pass through the
+// extractor, with options applied as by With. Otherwise it returns
+// slog.Default(), so installing the result leaves slog unchanged.
 func (b *contextMergeBackend) SlogLogger(options ...Option) *slog.Logger {
-	if l, ok := slogBridgeOf(b.next, options); ok {
-		return l
-	}
-	return slog.Default()
+	return wrapperSlogLogger(b, options)
 }

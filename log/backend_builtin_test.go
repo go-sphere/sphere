@@ -112,3 +112,17 @@ func TestMultiBackendCloseForwardsToChildren(t *testing.T) {
 		t.Fatalf("NewMultiBackend(typedNil) = %#v, want nopBackend", got)
 	}
 }
+
+// TestMultiBackendEnabledAsksEveryChild pins that a level is on while one child
+// takes it, which includes a child that has no level check.
+func TestMultiBackendEnabledAsksEveryChild(t *testing.T) {
+	child := &recordingBackend{}
+	quiet := NewStdioBackend(WithMinLevel(LevelError))
+	NewLogger(NewMultiBackend(quiet, child)).Debugf("n=%d", 1)
+	if got := child.last(t); got.msg != "n=1" {
+		t.Errorf("message = %q, want n=1", got.msg)
+	}
+	if NewLogger(NewMultiBackend(quiet, NewNopBackend())).(*coreLogger).enabled(LevelWarn) {
+		t.Error("Warn is enabled although no child takes it")
+	}
+}

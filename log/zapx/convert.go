@@ -231,24 +231,6 @@ func (g groupObject) MarshalLogObject(enc zapcore.ObjectEncoder) error {
 	return nil
 }
 
-func mapToSlogAttrs(attrs map[string]any) []slog.Attr {
-	keys := slices.Sorted(maps.Keys(attrs))
-
-	out := make([]slog.Attr, 0, len(attrs))
-	for _, k := range keys {
-		v := attrs[k]
-		if sv, ok := v.(slog.Value); ok {
-			out = append(out, slog.Attr{Key: k, Value: sv})
-			continue
-		}
-		if k == "" {
-			continue
-		}
-		out = append(out, slog.Any(k, v))
-	}
-	return out
-}
-
 // logLevelToZapLevel maps level to zap, clamping a level outside
 // LevelDebug..LevelError to the nearest of them.
 func logLevelToZapLevel(level corelog.Level) zapcore.Level {
@@ -261,19 +243,5 @@ func logLevelToZapLevel(level corelog.Level) zapcore.Level {
 		return zapcore.WarnLevel
 	default:
 		return zapcore.ErrorLevel
-	}
-}
-
-// logLevelToSlogLevel maps level to slog, clamping like logLevelToZapLevel.
-func logLevelToSlogLevel(level corelog.Level) slog.Level {
-	switch min(max(level, corelog.LevelDebug), corelog.LevelError) {
-	case corelog.LevelDebug:
-		return slog.LevelDebug
-	case corelog.LevelInfo:
-		return slog.LevelInfo
-	case corelog.LevelWarn:
-		return slog.LevelWarn
-	default:
-		return slog.LevelError
 	}
 }

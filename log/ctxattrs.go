@@ -11,8 +11,8 @@ type ctxAttrsKey struct{}
 // already attached with ContextWithAttrs. Loggers built by this package
 // ([NewLogger] and the global logger) append them after the call-site attrs of
 // every entry written through a Context method (InfoContext and the like) with
-// that ctx; the context-free methods never see them. Each key appears once per
-// entry: a call-site attr wins over a context attr with the same key, and a
+// that ctx, and so does [NewSlogHandler]; the context-free methods never see
+// them. Each key appears once per entry: a call-site attr wins over a context attr with the same key, and a
 // later ContextWithAttrs wins over an earlier one. ctx must be non-nil; with no
 // attrs it is returned unchanged. The attached slice is copied, so callers may
 // reuse attrs.

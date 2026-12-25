@@ -39,8 +39,9 @@
 // owns every backend it installs. An empty or all-nil list keeps the current
 // logger and prints a warning on stderr; pass [NewNopBackend] to discard
 // logs on purpose. Several backends are combined with [NewMultiBackend].
-// [SlogBackend] is likewise optional: zapx.Backend implements it, and
-// MultiBackend and the context-merge wrapper forward it.
+// [NewSlogHandler] routes log/slog records into any backend. [SlogBackend] is an
+// optional opt-in to that: zapx.Backend implements it, and MultiBackend and the
+// context-merge wrapper do when something they wrap does.
 //
 // Both StdioBackend and zapx honor [WithMinLevel] (on derived zapx backends,
 // WithMinLevel can raise the threshold above the sink's level). [WithStackAt]

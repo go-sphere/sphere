@@ -1,19 +1,16 @@
 package zapx
 
 import (
-	"log/slog"
-	"math"
-
 	corelog "github.com/go-sphere/sphere/log"
 	"go.uber.org/zap"
-	"go.uber.org/zap/exp/zapslog"
 	"go.uber.org/zap/zapcore"
 )
 
 const defaultLevel = "info"
 
 // Config defines zap backend output and level settings. Level is a zap
-// level string (default "info"); an invalid value falls back to Info.
+// level string (default "info"); an invalid value falls back to Info, with a
+// warning on stderr.
 // log.WithMinLevel passed to NewBackend overrides Level.
 type Config struct {
 	File    FileConfig    `json:"file" yaml:"file"`
@@ -66,42 +63,16 @@ func zapOptions(o corelog.Options) []zap.Option {
 	}
 	if o.MinLevel != nil {
 		opts = append(opts, zap.WrapCore(func(core zapcore.Core) zapcore.Core {
-			return wrapCoreMinLevel(core, o.MinLevel)
+			return wrapCoreMinLevel(core, *o.MinLevel)
 		}))
 	}
 	return opts
 }
 
-func wrapCoreMinLevel(core zapcore.Core, minLevel *corelog.Level) zapcore.Core {
-	if minLevel == nil {
-		return core
-	}
-	incCore, err := zapcore.NewIncreaseLevelCore(core, logLevelToZapLevel(*minLevel))
+func wrapCoreMinLevel(core zapcore.Core, minLevel corelog.Level) zapcore.Core {
+	incCore, err := zapcore.NewIncreaseLevelCore(core, logLevelToZapLevel(minLevel))
 	if err != nil {
 		return core
 	}
 	return incCore
-}
-
-func zapSlogOptions(o corelog.Options) []zapslog.HandlerOption {
-	opts := make([]zapslog.HandlerOption, 0, 4)
-	switch o.AddCaller {
-	case corelog.AddCallerStatusEnable:
-		opts = append(opts, zapslog.WithCaller(true))
-	case corelog.AddCallerStatusDisable:
-		opts = append(opts, zapslog.WithCaller(false))
-	default:
-		break
-	}
-	if o.Name != "" {
-		opts = append(opts, zapslog.WithName(o.Name))
-	}
-	if !o.DisableStack && o.AddStackAt != nil {
-		opts = append(opts, zapslog.AddStacktraceAt(logLevelToSlogLevel(*o.AddStackAt)))
-	} else {
-		// zapslog defaults to slog.LevelError when AddStacktraceAt is omitted;
-		// disable stacktraces when log.WithStackAt was not configured or DisableStack was set.
-		opts = append(opts, zapslog.AddStacktraceAt(slog.Level(math.MaxInt)))
-	}
-	return opts
 }

@@ -25,6 +25,10 @@ func TestContextWithAttrsAccumulates(t *testing.T) {
 	if len(got) != 2 || got[0].Key != "a" || got[1].Key != "b" {
 		t.Fatalf("attrs = %v", got)
 	}
+	got[0] = String("changed", "1")
+	if again := AttrsFromContext(ctx2); again[0].Key != "a" {
+		t.Fatalf("a caller's change reached the context: %v", again)
+	}
 	if AttrsFromContext(t.Context()) != nil {
 		t.Fatal("expected nil without attrs")
 	}

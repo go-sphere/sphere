@@ -2,14 +2,18 @@ package zapx
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"log/slog"
 	"os"
+	"strconv"
+	"strings"
+	"unicode"
 
 	corelog "github.com/go-sphere/sphere/log"
 	"github.com/go-sphere/sphere/log/internal/callsite"
 	"go.uber.org/zap"
-	"go.uber.org/zap/exp/zapslog"
+	"go.uber.org/zap/buffer"
 	"go.uber.org/zap/zapcore"
 	"gopkg.in/natefinch/lumberjack.v2"
 )
@@ -34,16 +38,9 @@ type Backend struct {
 	// backend was derived through With. Only the backend that opened the writer
 	// closes it, so a derived logger can never release its parent's handle.
 	file io.Closer
-	// name accumulates the logger names applied through NewBackend and With.
-	// zap keeps the name on the *zap.Logger rather than in its Core, and the
-	// slog bridge is built from the Core alone, so without tracking it here
-	// every record routed through SlogHandler would lose its origin. Persistent
-	// attrs do not need this: With pushes them down into the Core.
-	name string
-	// addCaller and stackAt are the resolved caller and stack options, kept
-	// because zap does not expose them and SlogHandler inherits them.
+	// addCaller is the resolved caller option, kept because zap does not expose
+	// it.
 	addCaller bool
-	stackAt   *corelog.Level
 }
 
 // coreCallerOffset is the number of frames between zap's Check and the user
@@ -51,8 +48,8 @@ type Backend struct {
 const coreCallerOffset = 2
 
 // NewBackend creates a zap-based backend from conf and options. It never
-// fails: an invalid conf.Level falls back to info, and a config with the
-// console disabled and no FileName discards every entry. The log file, when
+// fails: an invalid conf.Level falls back to info with a warning on stderr, and
+// a config with the console disabled and no FileName discards every entry. The log file, when
 // configured, is opened lazily on first write. The caller owns the returned
 // Backend and should Sync then Close it at shutdown. log.WithMinLevel overrides
 // conf.Level when supplied.
@@ -69,18 +66,6 @@ func NewBackend(conf Config, options ...corelog.Option) *Backend {
 func newBackendFromCore(core zapcore.Core, options ...corelog.Option) *Backend {
 	root := &Backend{zapLogger: zap.New(core)}
 	return root.with(options...)
-}
-
-// joinName mirrors zap's own naming, which joins segments with a dot.
-func joinName(base, next string) string {
-	switch {
-	case next == "":
-		return base
-	case base == "":
-		return next
-	default:
-		return base + "." + next
-	}
 }
 
 // Enabled reports whether entries at level will be emitted by this backend.
@@ -166,9 +151,7 @@ func (z *Backend) with(options ...corelog.Option) *Backend {
 	next := &Backend{
 		zapLogger:  logger,
 		coreLogger: logger.WithOptions(zap.WithCaller(false), zap.AddCallerSkip(coreCallerOffset)),
-		name:       joinName(z.name, resolved.Name),
 		addCaller:  z.addCaller,
-		stackAt:    z.stackAt,
 	}
 	switch resolved.AddCaller {
 	case corelog.AddCallerStatusEnable:
@@ -176,11 +159,6 @@ func (z *Backend) with(options ...corelog.Option) *Backend {
 	case corelog.AddCallerStatusDisable:
 		next.addCaller = false
 	default:
-	}
-	if resolved.DisableStack {
-		next.stackAt = nil
-	} else if resolved.AddStackAt != nil {
-		next.stackAt = resolved.AddStackAt
 	}
 	return next
 }
@@ -210,29 +188,10 @@ func (z *Backend) Close() error {
 	return z.file.Close()
 }
 
-// SlogHandler returns a slog.Handler on this backend's zap core. It inherits
-// the backend's name, caller and stack settings; options are applied on top.
-// The caller is the slog call site.
+// SlogHandler returns log.NewSlogHandler on this backend with options applied
+// as by With, so slog records are written like the backend's own entries.
 func (z *Backend) SlogHandler(options ...corelog.Option) slog.Handler {
-	resolved := corelog.NewOptions(options...)
-	// The handler is built from the Core, which holds none of these settings,
-	// so they are carried over here — including on the boot.WithLoggerBackend
-	// path, which calls SlogLogger with no options at all.
-	resolved.Name = joinName(z.name, resolved.Name)
-	if resolved.AddCaller == corelog.AddCallerStatusKeep && z.addCaller {
-		resolved.AddCaller = corelog.AddCallerStatusEnable
-	}
-	if resolved.DisableStack {
-		resolved.AddStackAt = nil
-	} else if resolved.AddStackAt == nil {
-		resolved.AddStackAt = z.stackAt
-	}
-	core := wrapCoreMinLevel(z.zapLogger.Core(), resolved.MinLevel)
-	var h slog.Handler = zapslog.NewHandler(core, zapSlogOptions(resolved)...)
-	if len(resolved.Attrs) > 0 {
-		h = safeSlogWithAttrs(h, mapToSlogAttrs(resolved.Attrs))
-	}
-	return h
+	return corelog.NewSlogHandler(z.with(options...))
 }
 
 func safeWithFields(logger *zap.Logger, fields []zap.Field) *zap.Logger {
@@ -264,37 +223,6 @@ func safeWithSingleField(logger *zap.Logger, field zap.Field) (out *zap.Logger) 
 		}
 	}()
 	return logger.With(field)
-}
-
-func safeSlogWithAttrs(h slog.Handler, attrs []slog.Attr) slog.Handler {
-	var out slog.Handler
-	ok := func() bool {
-		defer func() {
-			_ = recover()
-		}()
-		out = h.WithAttrs(attrs)
-		return true
-	}()
-	if ok && out != nil {
-		return out
-	}
-	for _, a := range attrs {
-		h = safeSlogWithSingleAttr(h, a)
-	}
-	return h
-}
-
-func safeSlogWithSingleAttr(h slog.Handler, attr slog.Attr) (out slog.Handler) {
-	defer func() {
-		if r := recover(); r != nil {
-			key := attr.Key
-			if key == "" {
-				key = "attr_error"
-			}
-			out = h.WithAttrs([]slog.Attr{slog.String(key, "<panic: "+formatPanicSafely(r)+">")})
-		}
-	}()
-	return h.WithAttrs([]slog.Attr{attr})
 }
 
 // SlogLogger returns a *slog.Logger whose handler is SlogHandler.
@@ -329,6 +257,25 @@ func (c consoleSyncer) Sync() error {
 	return nil
 }
 
+// consoleEncoder escapes control characters in the message, which zap's console
+// encoder writes as they are: a line break in logged input would forge an
+// entry. The JSON encoder escapes them itself.
+type consoleEncoder struct {
+	zapcore.Encoder
+}
+
+func (c consoleEncoder) Clone() zapcore.Encoder {
+	return consoleEncoder{c.Encoder.Clone()}
+}
+
+func (c consoleEncoder) EncodeEntry(entry zapcore.Entry, fields []zapcore.Field) (*buffer.Buffer, error) {
+	if strings.ContainsFunc(entry.Message, unicode.IsControl) {
+		quoted := strconv.Quote(entry.Message)
+		entry.Message = quoted[1 : len(quoted)-1]
+	}
+	return c.Encoder.EncodeEntry(entry, fields)
+}
+
 // newCore builds the zap core for conf and returns the rotating file writer it
 // opened, or nil when conf declares no file sink. The caller owns the writer.
 func newCore(conf Config, minLevel *corelog.Level) (zapcore.Core, io.Closer) {
@@ -336,11 +283,12 @@ func newCore(conf Config, minLevel *corelog.Level) (zapcore.Core, io.Closer) {
 		conf.Level = defaultLevel
 	}
 	levelRaw, err := zapcore.ParseLevel(conf.Level)
-	if err != nil {
-		levelRaw = zap.InfoLevel
-	}
-	if minLevel != nil {
+	switch {
+	case minLevel != nil:
 		levelRaw = logLevelToZapLevel(*minLevel)
+	case err != nil:
+		levelRaw = zap.InfoLevel
+		fmt.Fprintf(os.Stderr, "log: invalid level %q in zapx.Config; using info\n", conf.Level)
 	}
 	level := zap.NewAtomicLevelAt(levelRaw)
 
@@ -350,8 +298,8 @@ func newCore(conf Config, minLevel *corelog.Level) (zapcore.Core, io.Closer) {
 	if !conf.Console.Disable {
 		developmentCfg := zap.NewDevelopmentEncoderConfig()
 		developmentCfg.EncodeLevel = zapcore.CapitalColorLevelEncoder
-		consoleEncoder := zapcore.NewConsoleEncoder(developmentCfg)
-		pc := zapcore.NewCore(consoleEncoder, consoleSyncer{zapcore.AddSync(os.Stdout)}, level)
+		encoder := consoleEncoder{zapcore.NewConsoleEncoder(developmentCfg)}
+		pc := zapcore.NewCore(encoder, consoleSyncer{zapcore.AddSync(os.Stdout)}, level)
 		nodes = append(nodes, pc)
 	}
 

@@ -211,11 +211,8 @@ func TestStdioBackendStackAtDoesNotMutateCallerAttrs(t *testing.T) {
 		b.Log(context.Background(), LevelError, "msg", attrs...)
 	})
 
-	if len(attrs) != 1 {
-		t.Fatalf("caller slice length changed to %d", len(attrs))
-	}
-	if attrs[0].Key != "key" {
-		t.Errorf("caller slice was mutated: %+v", attrs[0])
+	if spare := attrs[:2][1]; attrs[0].Key != "key" || spare.Key != "" {
+		t.Errorf("caller slice was mutated: %+v, spare capacity %+v", attrs[0], spare)
 	}
 }
 

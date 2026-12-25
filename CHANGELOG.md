@@ -132,6 +132,9 @@ changelog" below points at the ones most likely to surprise an upgrade.
 
 ### Added
 
+- `log.NewSlogHandler(backend)`: an `slog.Handler` that writes records to any
+  `log.Backend` as the Context methods of a `Logger` do, with the attrs of the
+  request context.
 - `utils/netguard`: `netguard.DenyPrivate` is a `net.Dialer` `Control` function
   that refuses connections to addresses outside the public internet, for clients
   that request user-supplied URLs such as webhooks (SSRF). It checks the address
@@ -171,6 +174,18 @@ changelog" below points at the ones most likely to surprise an upgrade.
 
 ### Changed
 
+- `log`: `SlogLogger` of `MultiBackend` and the context-merge wrapper, and
+  `SlogLogger` and `SlogHandler` of `zapx.Backend`, are built on
+  `log.NewSlogHandler`. A record reaches every child instead of the first one with
+  a bridge, so `logbuffer` sees it, and carries `request_id` and the like. sphere
+  no longer requires `go.uber.org/zap/exp`.
+- `logbuffer` cuts a message or attr value at 8 KiB. The ring only counted
+  entries, so requests with a large `User-Agent` or path could fill the memory
+  through the access log: 400 of them held 350 MiB.
+- `zapx`: the console escapes control characters in a message, as the JSON file
+  and `StdioBackend` do. A line break in logged input could forge an entry.
+- `zapx.NewBackend` warns on stderr when `Config.Level` is not a level, and still
+  uses info.
 - `cache.WithSingleflight`: a load reads the cache once more before it runs the
   builder, so a caller whose miss is outdated uses the value stored meanwhile. A
   miss costs one more cache read.
@@ -258,9 +273,8 @@ changelog" below points at the ones most likely to surprise an upgrade.
 
 ### Fixed
 
-- `logger`: control characters in the request path are escaped in the message of
-  an access entry. A path with an encoded line break could forge a log line on a
-  console encoder, which writes messages as they are.
+- `zapx`: a value whose `MarshalJSON` panics no longer panics out of an `slog`
+  call; the entry carries `attr_error`, as one logged through `log` does.
 - `httpz.AbortWithJsonError` labels its body `application/json` when the handler
   had already set another `Content-Type`, as an export that fails half way does.
   The JSON envelope used to go out as, say, `text/csv`.

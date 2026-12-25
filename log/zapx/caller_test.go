@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -84,7 +85,7 @@ func TestCallerIsTheUserCallSite(t *testing.T) {
 // TestCallerSurvivesPanickingAttr pins that the replacement entry written after
 // an attribute panics keeps the user's call site.
 func TestCallerSurvivesPanickingAttr(t *testing.T) {
-	backend, entries := newFileBackend(t, log.AddCaller())
+	backend, entries := newFileBackend(t, log.AddCaller(), log.WithStackAt(log.LevelInfo))
 	lg := log.NewLogger(log.NewMultiBackend(backend, log.NewNopBackend()))
 	_, _, line, _ := runtime.Caller(0)
 	lg.Info("probe", log.Any("bad", panickingMarshaler{}))
@@ -95,6 +96,10 @@ func TestCallerSurvivesPanickingAttr(t *testing.T) {
 	}
 	if want := "zapx/caller_test.go:" + strconv.Itoa(line+1); got[0]["caller"] != want {
 		t.Fatalf("caller = %v, want %s", got[0]["caller"], want)
+	}
+	stack, _ := got[0]["stacktrace"].(string)
+	if first, _, _ := strings.Cut(stack, "\n"); !strings.HasSuffix(first, "TestCallerSurvivesPanickingAttr") {
+		t.Fatalf("stack starts at %q, want the test", first)
 	}
 }
 
@@ -130,6 +135,37 @@ func TestSlogLoggerInheritsCallerAndStack(t *testing.T) {
 	}
 	if got[0]["stacktrace"] == nil {
 		t.Errorf("entry = %v, want a stacktrace", got[0])
+	}
+}
+
+// TestStandardLibraryCallSites pins that entries which reach the backend through
+// log/slog or the log package carry the user's call site, not a frame of those
+// packages, and that DisableCaller on a derived backend turns the caller off.
+func TestStandardLibraryCallSites(t *testing.T) {
+	backend, entries := newFileBackend(t, log.AddCaller(), log.WithStackAt(log.LevelWarn))
+	multi := log.NewMultiBackend(log.NewNopBackend(), backend)
+	bridge := slog.New(log.NewSlogHandler(multi))
+	std := slog.NewLogLogger(bridge.Handler(), slog.LevelWarn)
+	_, _, line, _ := runtime.Caller(0)
+	bridge.With("k", "v").WarnContext(t.Context(), "slog")
+	std.Printf("std")
+	log.NewLogger(multi.With(log.DisableCaller())).Warn("off")
+
+	got := entries()
+	if len(got) != 3 {
+		t.Fatalf("entries = %v, want 3", got)
+	}
+	for i, entry := range got[:2] {
+		if want := "zapx/caller_test.go:" + strconv.Itoa(line+1+i); entry["caller"] != want {
+			t.Errorf("%v: caller = %v, want %s", entry["msg"], entry["caller"], want)
+		}
+		stack, _ := entry["stacktrace"].(string)
+		if first, _, _ := strings.Cut(stack, "\n"); !strings.HasSuffix(first, "TestStandardLibraryCallSites") {
+			t.Errorf("%v: stack starts at %q, want the test", entry["msg"], first)
+		}
+	}
+	if caller, ok := got[2]["caller"]; ok {
+		t.Errorf("caller = %v after DisableCaller", caller)
 	}
 }
 

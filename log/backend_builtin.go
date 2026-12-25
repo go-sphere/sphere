@@ -6,6 +6,7 @@ import (
 	"io"
 	"log/slog"
 	"reflect"
+	"slices"
 )
 
 type nopBackend struct{}
@@ -126,37 +127,36 @@ func (m *MultiBackend) Close() error {
 	return errors.Join(errs...)
 }
 
-// SlogLogger implements SlogBackend with the slog bridge of the first child
-// that has one, passing options through. Children that are themselves multi or
-// context-merge backends are searched through, so one without a bridge does not
-// shadow a later sibling that has one. When no child has one it returns
-// slog.Default(), so installing the result leaves slog unchanged.
+// SlogLogger implements SlogBackend: when a child has an slog bridge, at any
+// depth of multi and context-merge backends, it returns a logger on
+// [NewSlogHandler] whose records reach every child, with options applied as by
+// With. When no child has one it returns slog.Default(), so installing the
+// result leaves slog unchanged.
 func (m *MultiBackend) SlogLogger(options ...Option) *slog.Logger {
-	if l, ok := slogBridgeOf(m, options); ok {
-		return l
-	}
-	return slog.Default()
+	return wrapperSlogLogger(m, options)
 }
 
-// slogBridgeOf returns the slog bridge of b and reports whether there is one.
-// *MultiBackend and the context-merge wrapper always implement SlogBackend, so
-// the type assertion alone cannot tell a bridge from the slog.Default fallback;
-// they are searched through instead.
-func slogBridgeOf(b Backend, options []Option) (*slog.Logger, bool) {
+func wrapperSlogLogger(b Backend, options []Option) *slog.Logger {
+	if !hasSlogBridge(b) {
+		return slog.Default()
+	}
+	return slog.New(NewSlogHandler(b.With(options...)))
+}
+
+// hasSlogBridge reports whether b, or a backend it wraps, opts in to receiving
+// slog records. *MultiBackend and the context-merge wrapper always implement
+// SlogBackend, so the type assertion alone says nothing about them; they are
+// searched through instead.
+func hasSlogBridge(b Backend) bool {
 	switch v := b.(type) {
 	case *MultiBackend:
-		for _, child := range v.backends {
-			if l, ok := slogBridgeOf(child, options); ok {
-				return l, true
-			}
-		}
-		return nil, false
+		return slices.ContainsFunc(v.backends, hasSlogBridge)
 	case *contextMergeBackend:
-		return slogBridgeOf(v.next, options)
+		return hasSlogBridge(v.next)
 	case SlogBackend:
-		return v.SlogLogger(options...), true
+		return true
 	default:
-		return nil, false
+		return false
 	}
 }
 

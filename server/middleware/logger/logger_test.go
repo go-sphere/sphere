@@ -738,29 +738,6 @@ func TestNewQueryOptions(t *testing.T) {
 	}
 }
 
-// The path is client controlled and decoded, and a console encoder writes the
-// message as it is, so a line break in it would forge an entry.
-func TestLogEscapesControlCharactersInMessage(t *testing.T) {
-	t.Parallel()
-
-	for target, want := range map[string]string{
-		"/a%0a2026%09error%1b[31m":   "/a" + "\\n2026" + "\\terror" + "\\x1b[31m",
-		"/files/%E6%8A%A5%20%22x%5C": "/files/报 \"x\\",
-	} {
-		rec := &recordingLogger{}
-		ctx := httpxmock.NewRequest(http.MethodGet, target, nil)
-		if err := httpxmock.Run(ctx, func(httpx.Context) error { return nil }, Log(rec)); err != nil {
-			t.Fatal(err)
-		}
-		if got := rec.entries[0].msg; got != want {
-			t.Errorf("%s: message = %q, want %q", target, got, want)
-		}
-		if got := requireAttr(t, rec.entries[0].attrs, "path").String(); got != ctx.Path() {
-			t.Errorf("%s: path attr = %q, want the path as received %q", target, got, ctx.Path())
-		}
-	}
-}
-
 // Only the client's own cancellation is not a server failure: a context the
 // service cancelled itself, and a deadline, stay at Error.
 func TestLogLevelOfCanceledRequest(t *testing.T) {

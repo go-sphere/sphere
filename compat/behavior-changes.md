@@ -102,15 +102,43 @@ implement only `log.BaseLogger` are unaffected. Loggers from the `log` package
 now also append attrs attached with `log.ContextWithAttrs` to `*Context`
 entries; nothing attaches attrs unless `requestid.New` or the caller does.
 
-### Access log: escaped message, and a client that left is not an Error
+### A request whose client left is not logged at Error
 
-Contract test: `TestLogEscapesControlCharactersInMessage`, `TestLogLevelOfCanceledRequest` (`server/middleware/logger`).
+Contract test: `TestLogLevelOfCanceledRequest` (`server/middleware/logger`).
 
-The message of an access entry is the request path with its control characters
-escaped; a line break in the path used to start a new line on a console encoder.
-The `path` attr is unchanged. A request that fails with `context.Canceled`
-because its client disconnected is logged at Info instead of Error, with the same
-status and `error` attr.
+A request that fails with `context.Canceled` because its client disconnected is
+logged at Info instead of Error, with the same status and `error` attr.
+
+### slog records are written like log entries
+
+Contract test: `log`: `TestSlogRecordsAreWrittenLikeEntries`, `TestWrappersBridgeSlogWhenAChildDoes`; `log/zapx`: `TestStandardLibraryCallSites`, `TestSlogSurvivesPanickingAttr`.
+
+`SlogLogger` of `MultiBackend` returned the bridge of its first child that had
+one; records now reach every child, such as a `logbuffer`, through its `Log`. All
+bridges, `zapx.Backend.SlogHandler` included, add the attrs attached with
+`log.ContextWithAttrs` and those of a context-merge extractor. A backend that
+itself logs through `slog.Default()` must not be combined with one that has a
+bridge: it would receive its own records.
+
+With `log.AddCaller` the caller is the first frame outside the `log` tree and the
+standard library's `log` and `log/slog`. That is the same call site as before,
+unless another handler is wrapped around the bridge; then it is that handler.
+
+### `logbuffer` cuts long text
+
+Contract test: `log/logbuffer`: `TestBufferBoundsTextSize`, `TestCaptureCutsBetweenCharacters`, `TestBufferDoesNotKeepTheSourceOfAShortText`.
+
+A message, a string, an error message or the JSON of a value over 8 KiB is cut
+there and ends with `...[truncated]`; JSON that was cut is a string, not a
+`json.RawMessage`. The other backends still write everything.
+
+### The zapx console escapes control characters in messages
+
+Contract test: `log/zapx`: `TestConsoleEscapesControlCharactersInMessage`, `TestConsoleStacktraceKeepsLineBreaks`.
+
+A line break in a message is printed as `\n` on the console, as in the JSON file,
+so a message printed on purpose over several lines is now one. Stacks keep their
+line breaks.
 
 ### `NewRateLimiterByClientIP` limits IPv6 clients per /64
 

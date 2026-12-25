@@ -34,9 +34,9 @@ type Backend interface {
 // SlogBackend is an optional capability for backends that can expose a
 // *slog.Logger. boot.WithLoggerBackend type-asserts it and, when present,
 // installs SlogLogger() as the default slog logger so the standard library's
-// slog output goes through the same backend. zapx.Backend implements it, and
-// MultiBackend and the WrapBackendWithContextMerge wrapper forward it from what
-// they wrap.
+// slog output goes through the same backend. zapx.Backend implements it, and so
+// do MultiBackend and the WrapBackendWithContextMerge wrapper when something
+// they wrap does. [NewSlogHandler] builds the bridge for any backend.
 type SlogBackend interface {
 	SlogLogger(options ...Option) *slog.Logger
 }

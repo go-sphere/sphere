@@ -1,5 +1,6 @@
 // Package callsite finds the code that called into the log package tree, past
-// any number of facade, wrapper and backend frames.
+// any number of facade, wrapper and backend frames. The standard library's log
+// and log/slog count as part of the tree, because both can feed a backend.
 package callsite
 
 import (
@@ -68,18 +69,19 @@ func findFrame(callersSkip int) (frame runtime.Frame, skip int, ok bool) {
 }
 
 // inTree reports whether function, a fully qualified name such as
-// "example.com/pkg.(*T).M.func1", belongs to a package in the log tree.
+// "example.com/pkg.(*T).M.func1", belongs to a package in the log tree, or to
+// the standard library's log or log/slog.
 func inTree(function string) bool {
 	pkg := function
 	if bracket := strings.IndexByte(pkg, '['); bracket >= 0 {
 		pkg = pkg[:bracket]
 	}
-	if slash := strings.LastIndexByte(pkg, '/'); slash >= 0 {
-		if dot := strings.IndexByte(pkg[slash:], '.'); dot >= 0 {
-			pkg = pkg[:slash+dot]
-		}
+	base := strings.LastIndexByte(pkg, '/') + 1
+	if dot := strings.IndexByte(pkg[base:], '.'); dot >= 0 {
+		pkg = pkg[:base+dot]
 	}
-	if pkg == root {
+	switch pkg {
+	case root, "log", "log/slog":
 		return true
 	}
 	return strings.HasPrefix(pkg, root+"/") && !strings.HasSuffix(pkg, "_test")

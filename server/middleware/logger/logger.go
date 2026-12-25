@@ -6,10 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"strconv"
-	"strings"
 	"time"
-	"unicode"
 
 	"github.com/go-sphere/httpx"
 	"github.com/go-sphere/sphere/log"
@@ -96,8 +93,8 @@ func Log(lg log.BaseLogger) httpx.Middleware {
 // wrapper rendered it. A request that failed with context.Canceled because its
 // client went away is Info as well, whatever the status. An error, from either
 // source, is the error attr. Each entry includes status, method, path, query,
-// client IP, user-agent, and latency; the message is the request path, with
-// control characters escaped. Path and query are captured before the chain runs. The route attr is the matched
+// client IP, user-agent, and latency; the message is the request path. Path and
+// query are captured before the chain runs. The route attr is the matched
 // pattern (FullPath), or UnmatchedRoute when none matched, so it is safe as a
 // metrics-style label. When lg implements log.ContextLogger the entry is
 // written with InfoContext or ErrorContext using the request's context. When
@@ -175,21 +172,10 @@ func New(lg log.BaseLogger, opts ...Option) httpx.Middleware {
 			if status >= http.StatusInternalServerError && !clientLeft {
 				level = log.LevelError
 			}
-			logWith(lg, ctx, level, escapeControl(path), attrs)
+			logWith(lg, ctx, level, path, attrs)
 			return chainErr
 		}
 	}
-}
-
-// escapeControl escapes a string that holds control characters as a Go string
-// literal would. A console encoder writes the message as it is, and a line
-// break decoded from the path would forge a log entry.
-func escapeControl(s string) string {
-	if !strings.ContainsFunc(s, unicode.IsControl) {
-		return s
-	}
-	quoted := strconv.Quote(s)
-	return quoted[1 : len(quoted)-1]
 }
 
 // responseStatus reports the status the client will see. Where the response is

@@ -11,9 +11,11 @@ import (
 	"math"
 	"reflect"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/go-sphere/sphere/log"
 	"github.com/go-sphere/sphere/log/internal/safefmt"
@@ -37,7 +39,10 @@ import (
 //
 // json.Marshal of an Entry therefore encodes every marshalable value exactly
 // as it would encode the value itself (non-finite floats are stored as strings
-// because encoding/json rejects them).
+// because encoding/json rejects them), up to a size limit: Message and each text
+// or JSON value over 8 KiB are cut there and end with a "[truncated]" note, JSON
+// as a string. The ring bounds the number of entries only, and requests put text
+// of any size into them, such as a User-Agent of a megabyte.
 //
 // Attrs is owned by the ring: the same map is retained for History and handed
 // to every subscriber and backfill, so callers must not mutate it.
@@ -247,7 +252,7 @@ func (b *Buffer) publish(level log.Level, msg, name string, preset map[string]an
 		Time:    time.Now(),
 		Level:   LevelString(level),
 		Name:    name,
-		Message: msg,
+		Message: capture(msg),
 		Attrs:   mergeAttrs(preset, attrs),
 		level:   level,
 	}
@@ -456,7 +461,7 @@ func renderValue(v any) any {
 		if rv := reflect.ValueOf(err); rv.Kind() == reflect.Pointer && rv.IsNil() {
 			return nil
 		}
-		return err.Error()
+		return capture(err.Error())
 	}
 	switch val := v.(type) {
 	case time.Time:
@@ -469,7 +474,11 @@ func renderValue(v any) any {
 	}
 	rv := reflect.ValueOf(v)
 	switch rv.Kind() {
-	case reflect.String, reflect.Bool,
+	case reflect.String:
+		if !hasMarshaler(v) {
+			return reflect.ValueOf(capture(rv.String())).Convert(rv.Type()).Interface()
+		}
+	case reflect.Bool,
 		reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
 		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
 		if !hasMarshaler(v) {
@@ -491,9 +500,29 @@ func renderValue(v any) any {
 	default:
 	}
 	if raw, ok := marshal(v); ok {
+		if len(raw) > maxTextBytes {
+			return capture(string(raw))
+		}
 		return json.RawMessage(raw)
 	}
-	return safefmt.Sprint(v)
+	return capture(safefmt.Sprint(v))
+}
+
+// maxTextBytes bounds one text or JSON value kept in the ring.
+const maxTextBytes = 8 << 10
+
+// capture returns a copy of s of at most maxTextBytes bytes plus a note when it
+// was cut. It copies because s can be a slice of a much larger string, as a
+// request path is of the request line, which the ring would then keep alive.
+func capture(s string) string {
+	if len(s) <= maxTextBytes {
+		return strings.Clone(s)
+	}
+	cut := maxTextBytes
+	for cut > maxTextBytes-utf8.UTFMax && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut] + "...[truncated]"
 }
 
 // hasMarshaler reports whether encoding/json would call a method of v to
