@@ -3,8 +3,10 @@ package task_test
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/go-sphere/sphere/core/task"
+	"github.com/go-sphere/sphere/log"
 )
 
 // Stages start in order and stop in reverse. boot.Run makes these two calls for
@@ -46,4 +48,29 @@ func ExampleNewFunc() {
 	}, nil)
 	fmt.Println(worker.Identifier())
 	// Output: worker
+}
+
+// A periodic job is a loop over a ticker. Runs never overlap: a run that takes
+// longer than the interval delays the next one. Start blocks until ctx is
+// cancelled, so the job belongs in the last stage of a staged application.
+func ExampleNewFunc_periodic() {
+	cleanup := func(ctx context.Context) error { return ctx.Err() }
+
+	job := task.NewFunc("cleanup", func(ctx context.Context) error {
+		ticker := time.NewTicker(time.Hour)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return nil
+			case <-ticker.C:
+				// Returning the error would stop the whole application.
+				if err := cleanup(ctx); err != nil {
+					log.ErrorContext(ctx, "cleanup failed", log.Err(err))
+				}
+			}
+		}
+	}, nil)
+	fmt.Println(job.Identifier())
+	// Output: cleanup
 }

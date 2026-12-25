@@ -29,7 +29,8 @@ Sphere is not meant to replace Go's standard toolchain, Makefiles, Buf, Docker, 
 - **`cache`**, **`storage`** - Interfaces and default adapters for common service infrastructure.
 - **`log`** and **`log/logbuffer`** - Backend-agnostic logging plus a cursor-addressable in-memory tail for realtime delivery.
 - [**`confstore`**](https://github.com/go-sphere/confstore), **`infra`** - Configuration loading and practical wrappers for infrastructure clients (`redis`, `sqlite`).
-- **`core`**, **`search`**, **`utils`** - Lifecycle tasks and boot helpers (`core/boot`, `core/task`, `core/safe`), Meilisearch integration, and encoding/security/ID utilities.
+- **`core`**, **`utils`** - Lifecycle tasks and boot helpers (`core/boot`, `core/task`, `core/safe`), and encoding/security/ID utilities.
+- [**`x`**](https://github.com/go-sphere/x) - Larger modules whose API may still change: job scheduling, message queues, search, captcha, and a caching reverse proxy.
 
 ### Project Bootstrap and Templates
 
