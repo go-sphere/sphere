@@ -6,7 +6,6 @@ import (
 	"io"
 	"net/http"
 	"path/filepath"
-	"strconv"
 	"strings"
 
 	"github.com/go-sphere/httpx"
@@ -39,10 +38,9 @@ func newWithFormOptions(opts ...WithFormOption) *WithFormOptions {
 }
 
 // WithFormMaxSize sets the maximum file size allowed for uploads.
-// The size is specified in bytes. It also bounds the request body: a declared
-// Content-Length above maxSize plus 1 MiB of multipart overhead (boundaries,
-// part headers and other form fields) is rejected with 413 before the body is
-// parsed. A non-positive value disables both checks;
+// The size is specified in bytes. It also limits the request body to maxSize
+// plus 1 MiB of multipart overhead (boundaries, part headers and other form
+// fields), as httpx.LimitBody does. A non-positive value disables both checks;
 // combined with WithFormFileBytes that means an unbounded in-memory read, so
 // only use it when the body is otherwise bounded.
 func WithFormMaxSize(maxSize int64) WithFormOption {
@@ -89,13 +87,11 @@ func WithFormAllowExtensions(extensions ...string) WithFormOption {
 // the original filename. Default max size is 10MiB; default form key is "file".
 // Options are resolved once, when the handler is built.
 //
-// A request whose Content-Length exceeds the maximum size plus multipart
-// overhead (see WithFormMaxSize) is rejected with 413 before the body is read,
-// and a file larger than the maximum size (as reported by the multipart
-// header) with 413 after parsing. A body without Content-Length (chunked) is
-// parsed by the adapter before the size check, so put a transport-level body
-// limit in front of endpoints that accept untrusted chunked uploads. A missing
-// form field or malformed multipart body and a disallowed extension are
+// A body over the maximum size plus multipart overhead (see WithFormMaxSize) is
+// rejected with 413: before it is read when Content-Length declares it, and
+// otherwise (chunked) at the read that passes the limit. A file larger than the
+// maximum size is rejected with 413 after parsing. A Context without
+// httpx.BodyLimiter gets only the check after parsing. A missing form field or malformed multipart body and a disallowed extension are
 // rejected with 400. All rejections happen before the inner handler runs. The
 // inner handler's result is rendered as described on WithJson.
 func WithFormFileReader[T any](handler func(ctx httpx.Context, file io.ReadSeekCloser, filename string) (T, error), options ...WithFormOption) httpx.Handler {
@@ -105,19 +101,16 @@ func WithFormFileReader[T any](handler func(ctx httpx.Context, file io.ReadSeekC
 	return WithJson(func(ctx httpx.Context) (T, error) {
 		var zero T
 		if opts.maxSize > 0 {
-			declared, err := strconv.ParseInt(ctx.Header("Content-Length"), 10, 64)
-			if err == nil && declared > multipartOverhead && declared-multipartOverhead > opts.maxSize {
-				return zero, fileTooLargeError("")
+			if limiter, ok := httpx.AsBodyLimiter(ctx); ok {
+				// A sum past MaxInt64 turns negative, which means no limit.
+				if err := limiter.LimitBody(opts.maxSize + multipartOverhead); err != nil {
+					return zero, uploadError(err)
+				}
 			}
 		}
 		file, err := ctx.FormFile(opts.fileFormKey)
 		if err != nil {
-			if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
-				return zero, fileTooLargeError("")
-			}
-			// A missing field or malformed multipart body is the client's
-			// fault; unclassified errors would render as 500.
-			return zero, httpx.BadRequestError(err, "invalid multipart file upload")
+			return zero, uploadError(err)
 		}
 		if opts.maxSize > 0 && file.Size > opts.maxSize {
 			return zero, fileTooLargeError(file.Filename)
@@ -142,9 +135,18 @@ func WithFormFileReader[T any](handler func(ctx httpx.Context, file io.ReadSeekC
 	})
 }
 
-// multipartOverhead is how far a multipart body may exceed the file size limit
-// before its declared Content-Length is rejected unparsed.
+// multipartOverhead is how far a multipart body may exceed the file size limit.
 const multipartOverhead = 1 << 20
+
+// uploadError classifies a failure to read the upload: 413 over the body limit,
+// otherwise 400, because a missing field or malformed multipart body is the
+// client's fault and an unclassified error would render as 500.
+func uploadError(err error) error {
+	if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
+		return fileTooLargeError("")
+	}
+	return httpx.BadRequestError(err, "invalid multipart file upload")
+}
 
 func fileTooLargeError(filename string) error {
 	message := "File size exceeds maximum allowed size"

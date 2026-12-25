@@ -7,7 +7,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
-	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/go-sphere/httpx"
@@ -231,7 +231,7 @@ func TestWithFormFileReaderDeclaredLengthTooLarge(t *testing.T) {
 	body := &countingReader{r: bytes.NewReader(bytes.Repeat([]byte("x"), limit+multipartOverhead+1))}
 	req := httptest.NewRequest(http.MethodPost, "/upload", body)
 	req.Header.Set("Content-Type", "multipart/form-data; boundary=xyz")
-	req.Header.Set("Content-Length", strconv.Itoa(limit+multipartOverhead+1))
+	req.ContentLength = limit + multipartOverhead + 1
 	ctx := httpxmock.New(req)
 	handler := WithFormFileReader(func(httpx.Context, io.ReadSeekCloser, string) (string, error) {
 		t.Fatal("handler must not run")
@@ -250,7 +250,7 @@ func TestWithFormFileReaderDeclaredLengthTooLarge(t *testing.T) {
 
 	t.Run("within overhead is parsed", func(t *testing.T) {
 		ctx := uploadContext(t, "a.txt", []byte("small"))
-		ctx.Request().Header.Set("Content-Length", strconv.Itoa(limit+multipartOverhead))
+		ctx.Request().ContentLength = limit + multipartOverhead
 		called := false
 		handler := WithFormFileReader(func(httpx.Context, io.ReadSeekCloser, string) (string, error) {
 			called = true
@@ -263,6 +263,32 @@ func TestWithFormFileReaderDeclaredLengthTooLarge(t *testing.T) {
 			t.Fatalf("handler did not run; status %d", ctx.StatusCode())
 		}
 	})
+}
+
+// TestWithFormFileReaderStopsReadingChunkedBody pins that the limit also holds
+// for a body that does not declare its length: it is refused at the read that
+// passes the limit instead of after all of it was stored.
+func TestWithFormFileReaderStopsReadingChunkedBody(t *testing.T) {
+	const limit = 10
+	head := "--xyz\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.txt\"\r\n\r\n"
+	body := &countingReader{r: io.MultiReader(strings.NewReader(head), bytes.NewReader(make([]byte, 8*multipartOverhead)))}
+	req := httptest.NewRequest(http.MethodPost, "/upload", body)
+	req.Header.Set("Content-Type", "multipart/form-data; boundary=xyz")
+	ctx := httpxmock.New(req)
+	handler := WithFormFileReader(func(httpx.Context, io.ReadSeekCloser, string) (string, error) {
+		t.Error("handler must not run")
+		return "", nil
+	}, WithFormMaxSize(limit))
+
+	if err := handler(ctx); err != nil {
+		t.Fatalf("handler: %v", err)
+	}
+	if ctx.StatusCode() != http.StatusRequestEntityTooLarge {
+		t.Fatalf("status = %d, want %d", ctx.StatusCode(), http.StatusRequestEntityTooLarge)
+	}
+	if body.n > 2*multipartOverhead {
+		t.Fatalf("read %d body bytes, want to stop just past the %d byte limit", body.n, limit+multipartOverhead)
+	}
 }
 
 type countingReader struct {
@@ -286,7 +312,6 @@ func TestWithFormFileReaderOverflowMaxBytesAndNilOption(t *testing.T) {
 
 	t.Run("large maxSize does not overflow Content-Length check", func(t *testing.T) {
 		ctx := uploadContext(t, "ok.txt", []byte("hello"))
-		ctx.Request().Header.Set("Content-Length", strconv.FormatInt(ctx.Request().ContentLength, 10))
 		called := false
 		handler := WithFormFileReader(func(httpx.Context, io.ReadSeekCloser, string) (string, error) {
 			called = true

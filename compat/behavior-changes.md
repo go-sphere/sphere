@@ -149,6 +149,26 @@ IPv6 shares the bucket of the IPv4 address. Each address used to have its own,
 so an IPv6 client could avoid the limit by changing address. To key on something
 else, use `NewRateLimiter`.
 
+### `MatchOperation` panics on an operation missing from its endpoints
+
+Contract test: `TestMatchOperationPanicsOnUnknownOperation` (`server/httpz`).
+
+`httpz.MatchOperation` used to accept an operation that is not in `endpoints`,
+as when the table and the constant come from different services. The predicate
+then never matched it, so the middleware it selects did not run for it. It now
+panics at setup, naming the operation. Pass the endpoints of every service whose
+operations you name.
+
+### Multipart uploads are limited while they are read
+
+Contract test: `TestWithFormFileReaderStopsReadingChunkedBody` (`server/httpz`).
+
+`httpz.WithFormFileReader` and `WithFormFileBytes` apply `WithFormMaxSize` plus
+1 MiB as a limit on the request body, through `httpx.BodyLimiter`. A body without
+a `Content-Length` used to be stored completely before it was refused. The answer
+is still 413; a file within the limit whose other form fields take more than the
+extra 1 MiB is now refused as well.
+
 ### CORS refuses credentials with a wildcard that ends the host
 
 Contract test: `TestNewCORSRejectsTrailingHostWildcardWithCredentials` (`server/middleware/cors`).

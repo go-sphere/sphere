@@ -3,6 +3,7 @@ package httpz
 import (
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/go-sphere/httpx"
@@ -57,6 +58,18 @@ func TestMatchOperation(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestMatchOperationPanicsOnUnknownOperation pins that an operation missing from
+// the table fails at setup: it could never match, so the auth or rate limit it
+// selects would silently not run.
+func TestMatchOperationPanicsOnUnknownOperation(t *testing.T) {
+	defer func() {
+		if msg, _ := recover().(string); !strings.Contains(msg, "other.Login") {
+			t.Fatalf("panic = %q, want one naming the operation", msg)
+		}
+	}()
+	MatchOperation("", [][3]string{{"read", http.MethodGet, "/users"}}, "read", "other.Login")
 }
 
 func TestMatchOperationDoesNotReadPathWhenMethodMisses(t *testing.T) {

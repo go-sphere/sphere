@@ -1,7 +1,9 @@
 package httpz
 
 import (
+	"fmt"
 	"path"
+	"slices"
 
 	"github.com/go-sphere/httpx"
 	"github.com/go-sphere/sphere/log"
@@ -59,10 +61,17 @@ func EndpointsToMatches(base string, endpoints ...[][3]string) map[string]map[st
 // express "everything except X" — an indeterminate route would then skip the
 // middleware. Select X directly and apply the middleware to the outer group
 // instead.
+//
+// It panics when an operation is not in endpoints, which happens when the table
+// and the constants come from different services: the predicate could never
+// match, and the middleware it selects would silently not run.
 func MatchOperation(base string, endpoints [][3]string, operations ...string) func(ctx httpx.Context) bool {
 	matches := EndpointsToMatches(base, endpoints)
 	opts := make(map[string]struct{}, len(operations))
 	for _, opt := range operations {
+		if !slices.ContainsFunc(endpoints, func(route [3]string) bool { return route[0] == opt }) {
+			panic(fmt.Sprintf("httpz: MatchOperation: operation %q is not in the endpoints", opt))
+		}
 		opts[opt] = struct{}{}
 	}
 	return func(ctx httpx.Context) bool {

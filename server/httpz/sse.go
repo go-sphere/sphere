@@ -94,6 +94,48 @@ func WithSSEEagerCommit() SSEOption {
 	}
 }
 
+const streamShutdownKey = "sphere.httpz.stream_shutdown"
+
+// errStreamShutdown is the cancel cause of a stream ended by WithStreamShutdown,
+// and the 503 answered when that happens before the stream has started.
+var errStreamShutdown = httpx.WithStatus(http.StatusServiceUnavailable, errors.New("httpz: server is shutting down"), "server is shutting down")
+
+// WithStreamShutdown returns middleware that ends the [WithSSE] streams passing
+// through it when ctx is done; other requests are not affected. An engine's
+// Stop waits for requests in flight, so one open stream holds it until its
+// deadline. Cancel ctx just before calling Stop to avoid that:
+//
+//	streams, endStreams := context.WithCancel(context.Background())
+//	engine.Use(httpz.WithStreamShutdown(streams))
+//	// on shutdown
+//	endStreams()
+//	err := engine.Stop(stopCtx)
+//
+// The producer's context is canceled and the response ends without a "done" or
+// "error" event, which tells the client that the stream was interrupted and may
+// be reopened. A stream that has not sent anything yet answers 503.
+func WithStreamShutdown(ctx context.Context) httpx.Middleware {
+	return func(next httpx.Handler) httpx.Handler {
+		return func(reqCtx httpx.Context) error {
+			reqCtx.Set(streamShutdownKey, ctx)
+			return next(reqCtx)
+		}
+	}
+}
+
+// withStreamShutdown returns the request's context, canceled as well when the
+// context installed by WithStreamShutdown is done, and a function that stops
+// watching the latter.
+func withStreamShutdown(ctx httpx.Context) (context.Context, func()) {
+	shutdown, ok := Value[context.Context](ctx, streamShutdownKey)
+	if !ok {
+		return ctx.Context(), func() {}
+	}
+	streamCtx, cancel := context.WithCancelCause(ctx.Context())
+	stop := context.AfterFunc(shutdown, func() { cancel(errStreamShutdown) })
+	return streamCtx, func() { stop() }
+}
+
 // WithSSE wraps a two-phase server-streaming handler as an httpx handler
 // producing a Server-Sent Events response.
 //
@@ -116,10 +158,9 @@ func WithSSEEagerCommit() SSEOption {
 // WithSSEHeartbeat) so idle streams survive proxy idle timeouts, and the
 // response sets X-Accel-Buffering: no for nginx-style proxies; other
 // buffering middleware (e.g. gzip) must be skipped for these routes. The
-// server's write timeout must exceed the stream lifetime. Graceful shutdown
-// does not cancel in-flight streams by itself — the stream ends when its
-// context is canceled or its connection is force-closed at the shutdown
-// deadline, so producers must honor send errors and context cancellation.
+// server's write timeout must exceed the stream lifetime. Producers must honor
+// send errors and context cancellation. Graceful shutdown waits for in-flight
+// streams until its deadline unless [WithStreamShutdown] ends them.
 func WithSSE[T any](prepare func(ctx httpx.Context) (SSEStream[T], error), opts ...SSEOption) httpx.Handler {
 	conf := sseOptions{heartbeat: defaultSSEHeartbeat}
 	for _, opt := range opts {
@@ -133,18 +174,22 @@ func WithSSE[T any](prepare func(ctx httpx.Context) (SSEStream[T], error), opts 
 			// endpoint cannot work at all, and a JSON 500 beats a panic.
 			return httpx.InternalServerError(httpx.ErrStreamerNotSupported, "streaming is not supported by this server")
 		}
-		reqCtx := ctx.Context()
+		handlerCtx := ctx.Context()
+		reqCtx, unwatch := withStreamShutdown(ctx)
 		prodCtx, cancel := context.WithCancelCause(reqCtx)
+		// The producer context is canceled on every way out, also where the pump
+		// outlives the handler, so it is what releases the shutdown watch.
+		context.AfterFunc(prodCtx, unwatch)
 		ctx.SetContext(prodCtx)
 		started := false
 		defer func() {
 			if !started {
-				ctx.SetContext(reqCtx)
+				ctx.SetContext(handlerCtx)
 				cancel(nil)
 			}
 		}()
 		stream, err := prepare(ctx)
-		ctx.SetContext(reqCtx)
+		ctx.SetContext(handlerCtx)
 		if err != nil {
 			return err
 		}

@@ -132,6 +132,12 @@ changelog" below points at the ones most likely to surprise an upgrade.
 
 ### Added
 
+- `httpz.WithStreamShutdown(ctx)`: middleware that ends the `httpz.WithSSE`
+  streams passing through it when ctx is done. An engine's `Stop` waits for
+  requests in flight, so one open stream held it until its deadline; cancel ctx
+  just before calling `Stop`. A stream ended this way sends no terminal event,
+  and one that has not sent anything answers 503. Other requests are not
+  affected.
 - `log.NewSlogHandler(backend)`: an `slog.Handler` that writes records to any
   `log.Backend` as the Context methods of a `Logger` do, with the attrs of the
   request context.
@@ -268,11 +274,17 @@ changelog" below points at the ones most likely to surprise an upgrade.
   middleware from recording. `docs`: the served Swagger document drops
   `schemes`. `httpz.StopServer` warns about a forced stop only when the drain
   was really cut short by the context.
+- `httpz.MatchOperation` panics when an operation is not in the endpoints it is
+  given. It could never match, so the auth or rate limit it selects silently did
+  not run.
 - `jwtauth` validates the claims of a pointer claims type (`*T`) through the
   type's own `jwt.Claims` methods, as for a value type.
 
 ### Fixed
 
+- `httpz.WithFormFileReader` and `WithFormFileBytes` hold a body without a
+  `Content-Length` (chunked) to `WithFormMaxSize` plus 1 MiB while reading it.
+  They used to store all of it before answering 413.
 - `zapx`: a value whose `MarshalJSON` panics no longer panics out of an `slog`
   call; the entry carries `attr_error`, as one logged through `log` does.
 - `httpz.AbortWithJsonError` labels its body `application/json` when the handler
