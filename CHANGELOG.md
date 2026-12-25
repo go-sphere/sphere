@@ -132,6 +132,12 @@ changelog" below points at the ones most likely to surprise an upgrade.
 
 ### Added
 
+- `utils/netguard`: `netguard.DenyPrivate` is a `net.Dialer` `Control` function
+  that refuses connections to addresses outside the public internet, for clients
+  that request user-supplied URLs such as webhooks (SSRF). It checks the address
+  after DNS resolution, so redirects and DNS rebinding are covered. The error
+  wraps `netguard.ErrPrivateAddress`. Clear the transport's `Proxy`, or the
+  check sees the proxy instead of the target.
 - `task.Group` logs a warning that names the tasks when a stage has kept later
   stages from starting for ten seconds, as a server or worker in an early stage
   does.
