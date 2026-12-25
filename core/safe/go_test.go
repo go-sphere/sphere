@@ -1,7 +1,9 @@
 package safe
 
 import (
+	"context"
 	"fmt"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -34,6 +36,48 @@ func TestRunRecoversPanics(t *testing.T) {
 	}()
 	if !ran {
 		t.Fatal("the wrapped function did not run")
+	}
+}
+
+// recordingBackend keeps the attrs of every entry written to it.
+type recordingBackend struct {
+	mu      sync.Mutex
+	entries []map[string]string
+}
+
+func (b *recordingBackend) Log(_ context.Context, level log.Level, _ string, attrs ...log.Attr) {
+	entry := map[string]string{"level": fmt.Sprint(level)}
+	for _, a := range attrs {
+		entry[a.Key] = a.Value.String()
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.entries = append(b.entries, entry)
+}
+func (b *recordingBackend) Sync() error                    { return nil }
+func (b *recordingBackend) With(...log.Option) log.Backend { return b }
+
+// TestRecoverLogsPanics pins that a swallowed panic leaves a trace: an Error
+// entry with the value and the stack of the panic site. One raised by an onError
+// callback gets its own.
+func TestRecoverLogsPanics(t *testing.T) {
+	backend := &recordingBackend{}
+	log.InitWithBackends(backend)
+	t.Cleanup(func() { log.InitWithBackends(log.NewNopBackend()) })
+
+	func() {
+		defer Recover(func(any) { panic("in callback") })
+		panic("boom")
+	}()
+
+	if len(backend.entries) != 2 {
+		t.Fatalf("logged %d entries, want 2: %v", len(backend.entries), backend.entries)
+	}
+	for i, want := range []string{"boom", "in callback"} {
+		got := backend.entries[i]
+		if got["error"] != want || got["level"] != fmt.Sprint(log.LevelError) || !strings.Contains(got["stack"], "TestRecoverLogsPanics") {
+			t.Errorf("entry %d = %v, want an error entry for %q with its stack", i, got, want)
+		}
 	}
 }
 

@@ -23,6 +23,27 @@ func TestString(t *testing.T) {
 	}
 }
 
+// TestStringIsUniform pins the rejection of bytes that would bias the modulo
+// mapping. With 200 characters and no rejection the first 56 are drawn twice as
+// often as the rest, 44% of the time instead of 28%.
+func TestStringIsUniform(t *testing.T) {
+	alphabet := make([]byte, 200)
+	for i := range alphabet {
+		alphabet[i] = byte(i)
+	}
+	const draws = 50_000
+	low := 0
+	got := String(string(alphabet), draws)
+	for i := range len(got) {
+		if got[i] < 56 {
+			low++
+		}
+	}
+	if share := float64(low) / draws; share < 0.26 || share > 0.30 {
+		t.Fatalf("the first 56 of 200 characters make up %.3f of the output, want 0.28", share)
+	}
+}
+
 // TestStringUsesWholeAlphabet draws enough characters that a missing or
 // unreachable symbol (an off-by-one in the rejection bound) cannot hide, for
 // alphabets on both sides of the rejection path: 256 has no rejected bytes.
