@@ -26,6 +26,9 @@ func TestNewClientRedactsCredentialsOnInvalidURLs(t *testing.T) {
 		"redis://alice:" + secret + "?x@127.0.0.1:6379",
 		"redis://alice:" + secret + "#x@127.0.0.1:6379",
 		"redis://alice:" + secret + "%zz@127.0.0.1:6379",
+		// These end up in a path or query that go-redis rejects and quotes.
+		"redis://alice:/" + secret + "?x@127.0.0.1:6379/0",
+		"redis://:?" + secret + "==@127.0.0.1:6379/0",
 	} {
 		_, err := NewClient(Config{URL: bad})
 		if err == nil {

@@ -18,7 +18,7 @@
 //		return err // connectivity is checked here, not by NewClient
 //	}
 //
-// NewClient only parses the URL; go-redis connects lazily on first use, so
-// connectivity errors surface later, not at construction. It does not ping,
-// pool-tune, or wrap sphere cache types.
+// NewClient does not connect; go-redis does so on first use, so connectivity
+// errors surface later, not at construction. It does not ping, pool-tune, or
+// wrap sphere cache types.
 package redis

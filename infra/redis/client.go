@@ -17,31 +17,20 @@ type Config struct {
 }
 
 // NewClient creates and returns a new Redis client instance based on the provided configuration.
-// It only parses the Redis URL and builds the client; go-redis connects lazily on first use, so
+// It parses the Redis URL and builds the client; go-redis connects lazily on first use, so
 // connectivity errors surface when the client is actually used rather than at construction time.
-// Returns an error if the URL is invalid.
+// go-redis may resolve the host name here, which takes up to two seconds with a slow resolver.
+// Returns an error if the URL is invalid; it does not quote a URL that has credentials.
 func NewClient(conf Config) (*redis.Client, error) {
 	options, err := redis.ParseURL(conf.URL)
 	if err != nil {
-		// A *url.Error embeds the raw URL, credentials included, and its inner
-		// error can quote part of them too: a password holding "/", "?" or "#"
-		// ends the authority early and is reported as an invalid port. go-redis's
-		// setupTCPConn can also reflect u.Path (and embedded user:pass@host)
-		// for single-slash URLs like "redis:/user:pass@host/0". Redact all three.
-		if _, ok := errors.AsType[*url.Error](err); ok ||
-			strings.Contains(err.Error(), "@") || containsParsedPassword(conf.URL, err.Error()) {
-			return nil, errors.New("redis: invalid url")
+		// A *url.Error embeds the raw URL. go-redis's own errors quote the port,
+		// path or query, which hold part of the password when it contains an
+		// unescaped "/", "?" or "#". An "@" is what a URL with credentials has.
+		if _, ok := errors.AsType[*url.Error](err); ok || strings.Contains(conf.URL, "@") {
+			return nil, errors.New("redis: invalid url (details withheld, they can contain the password); percent-encode reserved characters in the password")
 		}
 		return nil, err
 	}
 	return redis.NewClient(options), nil
-}
-
-func containsParsedPassword(rawURL, errMsg string) bool {
-	u, err := url.Parse(rawURL)
-	if err != nil || u.User == nil {
-		return false
-	}
-	pw, ok := u.User.Password()
-	return ok && pw != "" && strings.Contains(errMsg, pw)
 }
