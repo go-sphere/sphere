@@ -223,6 +223,15 @@ The before-stop hooks run before the other tasks are stopped, and
 had stopped, the group's own 30 seconds applied instead of the configured
 timeout, and `Run` never returned if another task ignored its context.
 
+### The first failing before-start hook ends the phase
+
+Contract test: `core/boot`: `TestRun_BeforeStartStopsAtFirstFailure`, `TestRunContextCancelledDuringBeforeStartHook`.
+
+Before-start hooks all ran even if one had failed, and `boot.Run` returned their
+errors joined. The hooks after the first failure are now skipped, and so are those
+after `RunContext`'s context has ended. The after-stop hooks still run: one that
+releases what a before-start hook acquires must cope with that hook not having run.
+
 ### The shutdown timeout: default, cap and minimum
 
 Contract test: `core/boot`: `TestRunShutdownTimeout`, `TestRunAfterStopHookBudget`; `core/task`: `TestStagedGroupStopDeadline`, `TestStagedGroupLateStagesShareOneBudget`.

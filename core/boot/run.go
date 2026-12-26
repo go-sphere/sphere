@@ -19,13 +19,16 @@ func run(ctx context.Context, app *Application, options *options) error {
 	if ctx.Err() != nil {
 		return skipStart(options)
 	}
-	// A hook that fails because ctx ended (a readiness probe given ctx returns
-	// ctx.Err()) is a cancellation, not a failed start.
-	if err := runHooks(ctx, options.beforeStart, "beforeStart"); err != nil && (ctx.Err() == nil || !onlyCancellation(err, ctx.Err())) {
-		return release(options, fmt.Errorf("before start hooks failed: %w", err))
-	}
-	if ctx.Err() != nil {
-		return skipStart(options)
+	for i, hook := range options.beforeStart {
+		err := runHook(ctx, hook, "beforeStart", i)
+		// A hook that fails because ctx ended (a readiness probe given ctx returns
+		// ctx.Err()) is a cancellation, not a failed start.
+		if err != nil && (ctx.Err() == nil || !errors.Is(err, ctx.Err())) {
+			return release(options, fmt.Errorf("before start hooks failed: %w", err))
+		}
+		if ctx.Err() != nil {
+			return skipStart(options)
+		}
 	}
 
 	var quit chan os.Signal
@@ -133,27 +136,12 @@ func wrapErr(phase string, err error) error {
 	return fmt.Errorf("%s: %w", phase, err)
 }
 
-// onlyCancellation reports whether every hook failure in err is ctxErr, so that
-// a hook that merely noticed the context end does not turn a cancellation into
-// a failed start, and a real failure from another hook is never hidden by one.
-func onlyCancellation(err, ctxErr error) bool {
-	if joined, ok := err.(interface{ Unwrap() []error }); ok {
-		for _, e := range joined.Unwrap() {
-			if !errors.Is(e, ctxErr) {
-				return false
-			}
-		}
-		return true
-	}
-	return errors.Is(err, ctxErr)
-}
-
 // Run configures build-time facilities such as logging, builds an Application
 // from conf, and drives its lifecycle: before-start hooks, Start, wait for a
 // shutdown signal or task exit, before-stop hooks, Stop, after-stop hooks.
-// When a before-start hook fails, Start and Stop are skipped but the after-stop
-// hooks still run. A builder that returns a nil Application without an error
-// is reported as a build failure.
+// When a before-start hook fails, the remaining ones, Start and Stop are skipped
+// but the after-stop hooks still run. A builder that returns a nil Application
+// without an error is reported as a build failure.
 //
 // Run uses context.Background(); use [RunContext] to also stop on a context.
 // It stops on SIGTERM, SIGQUIT, or SIGINT (override with WithShutdownSignals)
@@ -188,8 +176,8 @@ func Run[T any](conf *T, builder func(*T) (*Application, error), options ...Opti
 //
 // A ctx that is already done when RunContext is called returns nil without
 // calling builder. One that ends after the build but before Start, including
-// while the before-start hooks run, skips Start and Stop and runs the
-// after-stop hooks. The before-start hooks receive ctx; builder takes no
+// while the before-start hooks run, skips the remaining ones, Start and Stop and
+// runs the after-stop hooks. The before-start hooks receive ctx; builder takes no
 // context and is not interrupted. A nil ctx is treated as context.Background().
 func RunContext[T any](ctx context.Context, conf *T, builder func(*T) (*Application, error), options ...Option) error {
 	if ctx == nil {

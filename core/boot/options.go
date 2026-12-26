@@ -24,10 +24,15 @@ const (
 	// minAfterStopTimeout is what the after-stop hooks get at least, however much
 	// of the shutdown budget Stop has used.
 	minAfterStopTimeout = 2 * time.Second
+
+	// hookGrace is how long a hook may take to return once its ctx has ended
+	// before it is logged.
+	hookGrace = 500 * time.Millisecond
 )
 
-// Hook is a lifecycle callback. All hooks in a phase run even if an earlier
-// one failed; Run joins the errors.
+// Hook is a lifecycle callback. The first before-start hook that fails ends its
+// phase. Before-stop and after-stop hooks all run even if an earlier one failed;
+// Run joins the errors.
 type Hook = func(context.Context) error
 
 type options struct {
@@ -67,8 +72,8 @@ type Option func(*options)
 // platform waits before it kills the process (30 seconds in Kubernetes).
 //
 // The bound is passed on as a context. Hooks must honour theirs, because Run
-// waits for them; tasks that ignore it are abandoned. A non-positive duration
-// means no limit.
+// waits for them and only logs a warning; tasks that ignore it are abandoned. A
+// non-positive duration means no limit.
 func WithShutdownTimeout(d time.Duration) Option {
 	return func(o *options) {
 		o.shutdownTimeout = d
@@ -98,9 +103,10 @@ func WithShutdownSignals(sigs ...os.Signal) Option {
 }
 
 // AddBeforeStart appends a hook that runs after the builder returns and before
-// the tasks start. A nil hook is ignored. Hooks run in registration order; a failure
-// does not skip later hooks. If any hook failed, Run skips Start and Stop, runs
-// the after-stop hooks, and returns every error joined.
+// the tasks start. A nil hook is ignored. Hooks run in registration order until one
+// fails: Run then skips the remaining ones, Start and Stop, runs the after-stop
+// hooks, and returns the error. After-stop hooks must so cope with a before-start
+// hook that never ran.
 func AddBeforeStart(f Hook) Option {
 	return func(o *options) {
 		if f != nil {
@@ -182,31 +188,44 @@ func syncLoggerBackend(backend log.Backend) {
 	_ = log.Sync()
 }
 
+// runHooks runs every hook, also after one has failed, and joins the errors.
 func runHooks(ctx context.Context, hooks []Hook, hookType string) error {
 	var errs []error
 	for i, f := range hooks {
 		if f == nil {
 			continue
 		}
-		err := func() (err error) {
-			defer func() {
-				if rec := recover(); rec != nil {
-					safe.LogRecovered(fmt.Sprintf("hook %s[%d]", hookType, i), rec)
-					// Preserve error identity like the task-panic path in
-					// run.go, so errors.Is/As keep working through Run.
-					if recErr, ok := rec.(error); ok {
-						err = fmt.Errorf("panic: %w", recErr)
-					} else {
-						err = fmt.Errorf("panic: %v", rec)
-					}
-				}
-			}()
-			return f(ctx)
-		}()
-		if err != nil {
-			log.Errorf("Hook %s[%d] failed: %v", hookType, i, err)
-			errs = append(errs, fmt.Errorf("%s hook[%d]: %w", hookType, i, err))
+		if err := runHook(ctx, f, hookType, i); err != nil {
+			errs = append(errs, err)
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// runHook runs the i-th hook of a phase. A panic becomes an error. A hook that
+// outlives its deadline is logged while it runs, because Run waits for it.
+func runHook(ctx context.Context, f Hook, hookType string, i int) (err error) {
+	if deadline, ok := ctx.Deadline(); ok {
+		overrun := time.AfterFunc(time.Until(deadline)+hookGrace, func() {
+			log.Warnf("Hook %s[%d] is still running after its deadline; Run waits until it returns", hookType, i)
+		})
+		defer overrun.Stop()
+	}
+	defer func() {
+		if rec := recover(); rec != nil {
+			safe.LogRecovered(fmt.Sprintf("hook %s[%d]", hookType, i), rec)
+			// Preserve error identity like the task-panic path in
+			// run.go, so errors.Is/As keep working through Run.
+			if recErr, ok := rec.(error); ok {
+				err = fmt.Errorf("panic: %w", recErr)
+			} else {
+				err = fmt.Errorf("panic: %v", rec)
+			}
+		}
+		if err != nil {
+			log.Errorf("Hook %s[%d] failed: %v", hookType, i, err)
+			err = fmt.Errorf("%s hook[%d]: %w", hookType, i, err)
+		}
+	}()
+	return f(ctx)
 }

@@ -50,8 +50,8 @@
 // the shutdown timeout applies also when a task has failed. The package comment
 // of core/task shows how each task is started and stopped.
 //
-// If a before-start hook fails or RunContext's ctx ends before the tasks start,
-// only the after-stop hooks run. If the builder fails, no hook runs.
+// Before-start hooks run in order until one fails. If one does, or RunContext's ctx
+// ends before the tasks start, only the after-stop hooks run. If the builder fails, no hook runs.
 //
 // # One-shot job
 //

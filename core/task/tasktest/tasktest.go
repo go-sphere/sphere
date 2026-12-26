@@ -13,15 +13,19 @@ import (
 // deadlock failure instead of hanging the whole test binary.
 const contractTimeout = 5 * time.Second
 
+// runningDelay is how long StopWhileRunning lets Start get going. A task does not
+// say when it is up, and a Stop that comes too early tests nothing here.
+const runningDelay = 50 * time.Millisecond
+
 // AssertLifecycleContract drives fresh tasks from newTask the way a runner does:
 // Stop, then the cancellation of Start's ctx, after which Start must return. It
-// does so for a task that was never started, for repeated and for concurrent
-// Stop calls, for a Stop after Start has returned, and for a Start that comes
+// does so for a task that was never started, for one that has been running for a
+// moment, for repeated and for concurrent Stop calls, for a Stop after Start has returned, and for a Start that comes
 // after Stop. None of those may panic or deadlock. See the package comment for
 // what it does not cover.
 //
 // Each check runs as a t.Run subtest (StopWithoutStart, StartAfterStop,
-// IdempotentStop, ConcurrentStop) and fails if a step panics or does not finish
+// StopWhileRunning, IdempotentStop, ConcurrentStop) and fails if a step panics or does not finish
 // within 5s.
 // AssertLifecycleContract calls t.Fatal when newTask is nil or returns nil.
 // Start runs in a background goroutine with a cancellable context; Stop
@@ -48,6 +52,19 @@ func AssertLifecycleContract(t *testing.T, newTask func() task.Task) {
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 		startDone := startInBackground(t, ctx, tk)
+		cancel()
+		awaitStart(t, startDone)
+	})
+
+	// The checks below mostly reach Stop before Start has got going, so a Stop that
+	// waits for a running Start without ending it would pass them.
+	t.Run("StopWhileRunning", func(t *testing.T) {
+		tk := mustNewTask(t, newTask)
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		startDone := startInBackground(t, ctx, tk)
+		time.Sleep(runningDelay)
+		runWithin(t, "Stop while Start runs", func() { _ = tk.Stop(context.Background()) })
 		cancel()
 		awaitStart(t, startDone)
 	})

@@ -45,3 +45,10 @@ func TestApplicationNilGuards(t *testing.T) {
 		t.Fatalf("zero Application.Stop = %v, want nil", err)
 	}
 }
+
+func TestNewApplicationFromNilGroupIsEmpty(t *testing.T) {
+	app := NewApplicationFromGroup(nil)
+	if err := errors.Join(app.Start(t.Context()), app.Stop(t.Context())); err != nil {
+		t.Errorf("err = %v, want nil", err)
+	}
+}

@@ -3,6 +3,10 @@ package boot
 import (
 	"context"
 	"errors"
+	stdlog "log"
+	"log/slog"
+	"os"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -122,6 +126,46 @@ func TestWithLoggerBackendSyncsAfterLaterAfterStopHooks(t *testing.T) {
 	}
 	if !backend.synced.Load() {
 		t.Fatal("logger backend was not synced after shutdown")
+	}
+}
+
+type slogBackend struct {
+	syncTrackingBackend
+	logger *slog.Logger
+}
+
+func (b *slogBackend) SlogLogger(...log.Option) *slog.Logger { return b.logger }
+
+func TestWithLoggerBackendInstallsSlogDefault(t *testing.T) {
+	originalBackend, originalSlog := log.With().Backend(), slog.Default()
+	// slog.SetDefault also redirects the standard logger, and does not undo it.
+	writer, flags := stdlog.Writer(), stdlog.Flags()
+	t.Cleanup(func() {
+		log.InitWithBackends(originalBackend)
+		slog.SetDefault(originalSlog)
+		stdlog.SetOutput(writer)
+		stdlog.SetFlags(flags)
+	})
+
+	backend := &slogBackend{logger: slog.New(slog.DiscardHandler)}
+	var seenByBuilder *slog.Logger
+	if err := Run(new(struct{}), func(*struct{}) (*Application, error) {
+		seenByBuilder = slog.Default()
+		return NewApplication(), nil
+	}, WithLoggerBackend(backend), WithShutdownSignals()); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if seenByBuilder != backend.logger {
+		t.Error("the backend's slog logger was not the default when the builder ran")
+	}
+}
+
+func TestWithShutdownSignalsCopiesItsArguments(t *testing.T) {
+	sigs := []os.Signal{os.Interrupt}
+	opts := newOptions(WithShutdownSignals(sigs...))
+	sigs[0] = os.Kill
+	if want := []os.Signal{os.Interrupt}; !slices.Equal(opts.signals, want) {
+		t.Errorf("signals = %v, want %v", opts.signals, want)
 	}
 }
 

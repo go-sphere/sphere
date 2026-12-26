@@ -201,6 +201,30 @@ func TestGroupStartReportsFailureWithoutStopping(t *testing.T) {
 	})
 }
 
+// Failures that happen together are each reported once, by Start or by Stop.
+func TestGroupReportsEveryFailure(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		fail := func(id string) task.Task {
+			return task.NewFunc(id, func(context.Context) error {
+				time.Sleep(time.Second)
+				return errors.New("boom")
+			}, nil)
+		}
+		g := task.NewGroup(fail("a"), fail("b"))
+		startErr := g.Start(t.Context())
+		if startErr == nil {
+			t.Error("Start = nil, want a failure")
+		}
+		synctest.Wait()
+		err := errors.Join(startErr, g.Stop(t.Context()))
+		for _, want := range []string{"a: boom", "b: boom"} {
+			if err == nil || strings.Count(err.Error(), want) != 1 {
+				t.Errorf("errors = %v, want %q once", err, want)
+			}
+		}
+	})
+}
+
 func TestStagedGroupFailureKeepsLaterStagesFromStarting(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		boom := errors.New("boom")
@@ -549,6 +573,52 @@ func TestStagedGroupStopDeadline(t *testing.T) {
 	}
 }
 
+// A cancelled Stop ctx has no deadline to tell that its time is up. The stages
+// that are left still get a live ctx.
+func TestStagedGroupStopCancelled(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var saw error
+		var left time.Duration
+		db := task.NewFunc("db", nil, func(ctx context.Context) error {
+			deadline, _ := ctx.Deadline()
+			saw, left = ctx.Err(), time.Until(deadline)
+			return nil
+		})
+		http := task.NewFunc("http", nil, func(ctx context.Context) error {
+			<-ctx.Done()
+			return nil
+		})
+		g := task.NewStagedGroup([]task.Task{db}, []task.Task{http})
+		start(t.Context(), g)
+		ctx, cancel := context.WithCancel(context.Background())
+		time.AfterFunc(time.Second, cancel)
+		if err := g.Stop(ctx); !errors.Is(err, context.Canceled) {
+			t.Errorf("Stop = %v, want context.Canceled for http", err)
+		}
+		if saw != nil || left != 2*time.Second {
+			t.Errorf("first stage got a ctx with err %v and %v left, want a live one with 2s", saw, left)
+		}
+	})
+}
+
+// The error names every late task in a stable order, one without an id included.
+func TestGroupStopNamesLateTasks(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var tasks []task.Task
+		for _, id := range []string{"", "b", "c", "a"} {
+			tasks = append(tasks, task.NewFunc(id, nil, func(ctx context.Context) error {
+				<-ctx.Done()
+				return nil
+			}))
+		}
+		g := task.NewGroup(tasks...)
+		start(t.Context(), g)
+		if err := g.Stop(timeoutCtx(t, time.Second)); err == nil || !strings.Contains(err.Error(), "stop timed out: a, b, c, task:") {
+			t.Errorf("Stop = %v, want it to name a, b, c, task", err)
+		}
+	})
+}
+
 // A Start that never returns is abandoned like a Stop that never does.
 func TestGroupStopAbandonsStuckStart(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
@@ -729,17 +799,18 @@ func TestStartTimeoutDoesNotApplyToLastStage(t *testing.T) {
 	})
 }
 
-// recorder keeps the messages of the Warn entries it is given.
+// recorder keeps the messages of the entries it is given at one level.
 type recorder struct {
+	level log.Level
 	mu    sync.Mutex
-	warns []string
+	msgs  []string
 }
 
 func (r *recorder) Log(_ context.Context, level log.Level, msg string, _ ...log.Attr) {
-	if level == log.LevelWarn {
+	if level == r.level {
 		r.mu.Lock()
 		defer r.mu.Unlock()
-		r.warns = append(r.warns, msg)
+		r.msgs = append(r.msgs, msg)
 	}
 }
 
@@ -753,7 +824,7 @@ func TestStagedGroupWarnsAboutBlockedStages(t *testing.T) {
 	t.Cleanup(func() { log.InitWithBackends(original) })
 
 	run := func(t *testing.T, wait time.Duration, stages func() [][]task.Task) []string {
-		r := &recorder{}
+		r := &recorder{level: log.LevelWarn}
 		log.InitWithBackends(r)
 		synctest.Test(t, func(t *testing.T) {
 			g := task.NewStagedGroup(stages()...)
@@ -763,7 +834,7 @@ func TestStagedGroupWarnsAboutBlockedStages(t *testing.T) {
 				t.Errorf("Stop: %v", err)
 			}
 		})
-		return r.warns
+		return r.msgs
 	}
 	blocked := func() [][]task.Task {
 		return [][]task.Task{{setup("db"), server("tracker", 0)}, {server("http", 0)}}
@@ -780,6 +851,42 @@ func TestStagedGroupWarnsAboutBlockedStages(t *testing.T) {
 		return [][]task.Task{{setup("db")}, {server("http", 0)}}
 	}); len(warns) != 0 {
 		t.Errorf("warnings with a blocking last stage = %q, want none", warns)
+	}
+}
+
+// The log shows what each task takes of the shutdown timeout, also when it fails.
+func TestGroupLogsStopDuration(t *testing.T) {
+	original := log.With().Backend()
+	t.Cleanup(func() { log.InitWithBackends(original) })
+	r := &recorder{level: log.LevelInfo}
+	log.InitWithBackends(r)
+	synctest.Test(t, func(t *testing.T) {
+		bad := task.NewFunc("bad", nil, func(context.Context) error {
+			time.Sleep(time.Second)
+			return errors.New("stop failed")
+		})
+		g := task.NewGroup(server("http", 1500*time.Millisecond), bad)
+		start(t.Context(), g)
+		_ = g.Stop(t.Context())
+	})
+	for _, want := range []string{"<task> http stopped in 1.5s", "<task> bad stopped in 1s"} {
+		if !slices.Contains(r.msgs, want) {
+			t.Errorf("log = %q, want %q", r.msgs, want)
+		}
+	}
+}
+
+// The group keeps its own copy of the stages it is given.
+func TestStagedGroupCopiesStages(t *testing.T) {
+	kept, other := setup("kept"), setup("other")
+	stage := []task.Task{kept}
+	g := task.NewStagedGroup(stage)
+	stage[0] = other
+	if err := errors.Join(g.Start(t.Context()), g.Stop(t.Context())); err != nil {
+		t.Fatalf("err = %v, want nil", err)
+	}
+	if !kept.IsStarted() || other.IsStarted() {
+		t.Error("a change to the caller's slice reached the group")
 	}
 }
 

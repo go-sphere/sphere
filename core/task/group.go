@@ -65,6 +65,11 @@ func WithStartTimeout(timeout time.Duration) GroupOption {
 // sequence. A Group is itself a Task, so it can be nested or passed to
 // boot.NewApplication.
 //
+// Prefer one staged group to nested ones. When a nested group uses up the Stop
+// ctx, the enclosing group abandons it shortly after and stops its own previous
+// stage, while the nested group may still be stopping its earlier stages. Errors
+// from then on are only logged.
+//
 // Create a Group with NewGroup, NewStagedGroup, or their WithOptions variants.
 // It runs once, and its methods are safe for concurrent use.
 type Group struct {
@@ -354,7 +359,10 @@ func (g *Group) stopStage(ctx context.Context, s *stage) {
 		go func() {
 			defer close(m.stopDone)
 			log.Infof("<task> %s stopping", m.id)
-			if err := guard(ctx, m.id, m.task.Stop); err != nil {
+			begin := time.Now()
+			err := guard(ctx, m.id, m.task.Stop)
+			log.Infof("<task> %s stopped in %v", m.id, time.Since(begin).Round(time.Millisecond))
+			if err != nil {
 				g.record(m.id, err)
 			} else {
 				m.cut.Store(ctx.Err() != nil)

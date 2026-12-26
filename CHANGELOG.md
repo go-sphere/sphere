@@ -151,7 +151,9 @@ changelog" below points at the ones most likely to surprise an upgrade.
   stages from starting for ten seconds, as a server or worker in an early stage
   does.
 - `tasktest.AssertLifecycleContract` also checks a `Start` that comes after
-  `Stop`, and a `Stop` after `Start` has returned.
+  `Stop`, a `Stop` after `Start` has returned, and a `Stop` while `Start` has been
+  running for a moment. The last finds a `Stop` that waits for `Start` without
+  ending it.
 - `boot.RunContext`: `Run` with a parent context. Cancelling it requests the
   same graceful shutdown as a signal (before-stop hooks, `Stop` under the
   shutdown budget, after-stop hooks) and returns nil when that is clean. The
@@ -180,6 +182,15 @@ changelog" below points at the ones most likely to surprise an upgrade.
 
 ### Changed
 
+- `boot`: a before-start hook that fails, or during which `RunContext`'s context
+  ends, keeps the later before-start hooks from running. They used to run anyway,
+  so a warm-up ran after a failed migration, and `Run` returned all their errors;
+  it now returns the first. After-stop hooks run as before, and must cope with a
+  before-start hook that never ran.
+- `boot` logs a warning when a hook is still running half a second after its
+  deadline. `Run` waits for hooks, so one that ignores its context holds up the
+  shutdown.
+- `task.Group` logs how long each task's `Stop` took.
 - `log`: `SlogLogger` of `MultiBackend` and the context-merge wrapper, and
   `SlogLogger` and `SlogHandler` of `zapx.Backend`, are built on
   `log.NewSlogHandler`. A record reaches every child instead of the first one with

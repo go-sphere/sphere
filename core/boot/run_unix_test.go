@@ -14,17 +14,16 @@ import (
 )
 
 func TestRun_NormalStartAndStop(t *testing.T) {
-	task := &mockTask{identifier: "test-task"}
+	task, started := blockingTask()
 	opts := newOptions(WithShutdownTimeout(1 * time.Second))
 
-	// Run task and send signal after a short delay
+	// Run task and send signal once it has started
 	done := make(chan error, 1)
 	go func() {
 		done <- run(context.Background(), NewApplication(task), opts)
 	}()
 
-	// Give task time to start
-	time.Sleep(50 * time.Millisecond)
+	<-started
 
 	// Send interrupt signal
 	proc, _ := os.FindProcess(os.Getpid())
@@ -49,7 +48,7 @@ func TestRun_NormalStartAndStop(t *testing.T) {
 }
 
 func TestRun_EmptyShutdownSignalsDoesNotShutdownOnSIGWINCH(t *testing.T) {
-	task := &mockTask{identifier: "test-task"}
+	task, started := blockingTask()
 	opts := newOptions(
 		WithShutdownTimeout(time.Second),
 		WithShutdownSignals(),
@@ -61,7 +60,7 @@ func TestRun_EmptyShutdownSignalsDoesNotShutdownOnSIGWINCH(t *testing.T) {
 	go func() {
 		done <- run(ctx, NewApplication(task), opts)
 	}()
-	time.Sleep(50 * time.Millisecond)
+	<-started
 
 	proc, err := os.FindProcess(os.Getpid())
 	if err != nil {
@@ -89,9 +88,11 @@ func TestRun_EmptyShutdownSignalsDoesNotShutdownOnSIGWINCH(t *testing.T) {
 }
 
 func TestRun_ShutdownTimeoutBoundsGroupedTaskStop(t *testing.T) {
+	started := make(chan struct{})
 	task := &mockTask{
 		identifier: "slow-stop",
 		startFunc: func(ctx context.Context) error {
+			close(started)
 			<-ctx.Done()
 			return ctx.Err()
 		},
@@ -106,7 +107,7 @@ func TestRun_ShutdownTimeoutBoundsGroupedTaskStop(t *testing.T) {
 	go func() {
 		done <- run(context.Background(), NewApplication(task), opts)
 	}()
-	time.Sleep(50 * time.Millisecond)
+	<-started
 	proc, _ := os.FindProcess(os.Getpid())
 	_ = proc.Signal(syscall.SIGINT)
 
@@ -121,7 +122,7 @@ func TestRun_ShutdownTimeoutBoundsGroupedTaskStop(t *testing.T) {
 }
 
 func TestRun_CustomSignals(t *testing.T) {
-	task := &mockTask{identifier: "test-task"}
+	task, started := blockingTask()
 	opts := newOptions(
 		WithShutdownTimeout(1*time.Second),
 		WithShutdownSignals(syscall.SIGUSR1),
@@ -132,8 +133,7 @@ func TestRun_CustomSignals(t *testing.T) {
 		done <- run(context.Background(), NewApplication(task), opts)
 	}()
 
-	// Give task time to start
-	time.Sleep(50 * time.Millisecond)
+	<-started
 
 	// Send custom signal
 	proc, _ := os.FindProcess(os.Getpid())
@@ -220,10 +220,12 @@ func TestRun_Integration(t *testing.T) {
 		logMessages = append(logMessages, message)
 	}
 
+	started := make(chan struct{})
 	task := &mockTask{
 		identifier: "integration-task",
 		startFunc: func(ctx context.Context) error {
 			addLogMessage("task started")
+			close(started)
 			<-ctx.Done()
 			return nil
 		},
@@ -260,8 +262,7 @@ func TestRun_Integration(t *testing.T) {
 		done <- run(context.Background(), NewApplication(task), opts)
 	}()
 
-	// Wait for startup
-	time.Sleep(100 * time.Millisecond)
+	<-started
 
 	// Trigger shutdown
 	proc, _ := os.FindProcess(os.Getpid())

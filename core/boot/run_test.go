@@ -3,6 +3,7 @@ package boot
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -46,6 +47,20 @@ func (m *mockTask) Stop(ctx context.Context) error {
 		return m.stopFunc(ctx)
 	}
 	return nil
+}
+
+// blockingTask returns a task whose Start blocks until its ctx ends, and a channel
+// that is closed once Start runs. run subscribes to signals before that.
+func blockingTask() (*mockTask, <-chan struct{}) {
+	started := make(chan struct{})
+	return &mockTask{
+		identifier: "test-task",
+		startFunc: func(ctx context.Context) error {
+			close(started)
+			<-ctx.Done()
+			return nil
+		},
+	}, started
 }
 
 func TestRun_GroupStartErrorNotDuplicated(t *testing.T) {
@@ -164,6 +179,31 @@ func TestRun_BeforeStartHookError(t *testing.T) {
 	}
 }
 
+// Later before-start hooks may rely on earlier ones, so a failure ends the phase.
+func TestRun_BeforeStartStopsAtFirstFailure(t *testing.T) {
+	hookErr := errors.New("migration failed")
+	for name, fail := range map[string]Hook{
+		"error": func(context.Context) error { return hookErr },
+		"panic": func(context.Context) error { panic(hookErr) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			var ran []string
+			err := run(context.Background(), NewApplication(&mockTask{identifier: "test-task"}), newOptions(
+				AddBeforeStart(func(context.Context) error { ran = append(ran, "first"); return nil }),
+				AddBeforeStart(fail),
+				AddBeforeStart(func(context.Context) error { ran = append(ran, "last"); return nil }),
+				AddAfterStop(func(context.Context) error { ran = append(ran, "after stop"); return nil }),
+			))
+			if !errors.Is(err, hookErr) {
+				t.Errorf("run = %v, want %v", err, hookErr)
+			}
+			if want := []string{"first", "after stop"}; !slices.Equal(ran, want) {
+				t.Errorf("hooks run = %q, want %q", ran, want)
+			}
+		})
+	}
+}
+
 func TestRun_BeforeStartHookErrorRunsAfterStopHooks(t *testing.T) {
 	hookErr := errors.New("before start hook failed")
 	afterErr := errors.New("after stop hook failed")
@@ -231,6 +271,7 @@ func TestRun_BeforeStopHookError(t *testing.T) {
 }
 
 func TestRun_BeforeStopHookPanicStillStopsTask(t *testing.T) {
+	panicErr := errors.New("beforeStop boom")
 	task := &mockTask{
 		identifier: "test-task",
 		startFunc: func(context.Context) error {
@@ -240,12 +281,12 @@ func TestRun_BeforeStopHookPanicStillStopsTask(t *testing.T) {
 	opts := newOptions(
 		WithShutdownTimeout(time.Second),
 		AddBeforeStop(func(context.Context) error {
-			panic("beforeStop boom")
+			panic(panicErr)
 		}),
 	)
 	err := run(context.Background(), NewApplication(task), opts)
-	if err == nil {
-		t.Fatal("expected panic-derived hook error")
+	if !errors.Is(err, panicErr) {
+		t.Fatalf("error = %v, want wrapped panic %v", err, panicErr)
 	}
 	if !strings.Contains(err.Error(), "panic") {
 		t.Fatalf("error = %v, want panic details", err)
@@ -363,7 +404,7 @@ func TestRun_MultipleErrors(t *testing.T) {
 
 func TestRun_ContextCancellation(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
-	task := &mockTask{identifier: "test-task"}
+	task, started := blockingTask()
 	opts := newOptions(WithShutdownTimeout(1 * time.Second))
 
 	done := make(chan error, 1)
@@ -371,8 +412,7 @@ func TestRun_ContextCancellation(t *testing.T) {
 		done <- run(ctx, NewApplication(task), opts)
 	}()
 
-	// Give task time to start
-	time.Sleep(50 * time.Millisecond)
+	<-started
 
 	// Cancel context
 	cancel()
@@ -735,9 +775,7 @@ func TestRun_ContextCancelledBeforeStart(t *testing.T) {
 }
 
 // TestRunContextBeforeStartFailureIsNotHiddenByCancellation pins that a real
-// before-start failure survives a cancellation in the same phase. The hook
-// errors are joined, so a failing hook next to one that merely returned ctx.Err()
-// must not be taken for a pure cancellation.
+// before-start failure is reported although ctx ended while the hook ran.
 func TestRunContextBeforeStartFailureIsNotHiddenByCancellation(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -747,10 +785,9 @@ func TestRunContextBeforeStartFailureIsNotHiddenByCancellation(t *testing.T) {
 	err := RunContext(ctx, &struct{}{}, func(*struct{}) (*Application, error) {
 		return NewApplication(probe), nil
 	}, WithShutdownSignals(),
-		AddBeforeStart(func(context.Context) error { return dbErr }),
-		AddBeforeStart(func(hookCtx context.Context) error {
+		AddBeforeStart(func(context.Context) error {
 			cancel()
-			return hookCtx.Err()
+			return dbErr
 		}))
 	if !errors.Is(err, dbErr) {
 		t.Fatalf("RunContext = %v, want it to report the failing hook", err)
@@ -769,7 +806,7 @@ func TestRunContextCancelledDuringBeforeStartHook(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	probe := &mockTask{identifier: "svc", startFunc: func(context.Context) error { return nil }}
-	var afterStop atomic.Bool
+	var laterHook, afterStop atomic.Bool
 
 	err := RunContext(ctx, &struct{}{}, func(*struct{}) (*Application, error) {
 		return NewApplication(probe), nil
@@ -777,6 +814,10 @@ func TestRunContextCancelledDuringBeforeStartHook(t *testing.T) {
 		AddBeforeStart(func(hookCtx context.Context) error {
 			cancel()
 			return hookCtx.Err()
+		}),
+		AddBeforeStart(func(context.Context) error {
+			laterHook.Store(true)
+			return nil
 		}),
 		AddAfterStop(func(context.Context) error {
 			afterStop.Store(true)
@@ -787,6 +828,9 @@ func TestRunContextCancelledDuringBeforeStartHook(t *testing.T) {
 	}
 	if probe.startCalled.Load() {
 		t.Fatal("the task was started after the context ended")
+	}
+	if laterHook.Load() {
+		t.Fatal("a before-start hook ran after the context ended")
 	}
 	if !afterStop.Load() {
 		t.Fatal("after-stop hooks did not run")

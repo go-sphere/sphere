@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -11,6 +12,7 @@ import (
 	"github.com/go-sphere/sphere/core/boot"
 	"github.com/go-sphere/sphere/core/task"
 	"github.com/go-sphere/sphere/core/task/tasktest"
+	"github.com/go-sphere/sphere/log"
 )
 
 // These tests run in a synctest bubble, where time is virtual and exact. They
@@ -215,6 +217,94 @@ func TestRunAfterStopHookBudget(t *testing.T) {
 					t.Errorf("after-stop hook had %v, want %v", left, tt.want)
 				}
 			})
+		})
+	}
+}
+
+// A non-positive timeout means no limit, for the hooks and for the tasks.
+func TestRunWithoutShutdownTimeout(t *testing.T) {
+	for _, timeout := range []time.Duration{0, -time.Second} {
+		t.Run(timeout.String(), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				slow := func(ctx context.Context) error {
+					time.Sleep(time.Hour)
+					if deadline, ok := ctx.Deadline(); ok {
+						t.Errorf("ctx has a deadline: %v", deadline)
+					}
+					return ctx.Err()
+				}
+				if err := runTasks(t.Context(), []task.Task{task.NewFunc("job", nil, slow)},
+					boot.WithShutdownTimeout(timeout),
+					boot.AddBeforeStop(slow),
+					boot.AddAfterStop(slow),
+				); err != nil {
+					t.Errorf("Run = %v, want nil", err)
+				}
+			})
+		})
+	}
+}
+
+// warnings keeps the messages of the Warn entries it is given.
+type warnings struct {
+	mu   sync.Mutex
+	msgs []string
+}
+
+func (w *warnings) Log(_ context.Context, level log.Level, msg string, _ ...log.Attr) {
+	if level == log.LevelWarn {
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		w.msgs = append(w.msgs, msg)
+	}
+}
+
+func (*warnings) Sync() error                      { return nil }
+func (w *warnings) With(...log.Option) log.Backend { return w }
+
+func (w *warnings) count() int {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return len(w.msgs)
+}
+
+// Run waits for a hook that ignores its ctx. The log says so while it waits: the
+// platform may kill the process before the hook returns.
+func TestRunWarnsAboutHookPastItsDeadline(t *testing.T) {
+	original := log.With().Backend()
+	t.Cleanup(func() { log.InitWithBackends(original) })
+
+	tests := []struct {
+		name string
+		hook func(context.Context)
+		want int // warnings while the hook runs
+	}{
+		{"in time", func(context.Context) { time.Sleep(4 * time.Second) }, 0},
+		{"honours ctx", func(ctx context.Context) { <-ctx.Done() }, 0},
+		{"ignores ctx", func(context.Context) { time.Sleep(6 * time.Second) }, 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			w := &warnings{}
+			log.InitWithBackends(w)
+			synctest.Test(t, func(t *testing.T) {
+				var during int
+				if err := runTasks(t.Context(), nil, boot.WithShutdownTimeout(5*time.Second),
+					boot.AddBeforeStop(func(ctx context.Context) error {
+						tt.hook(ctx)
+						during = w.count()
+						return nil
+					})); err != nil {
+					t.Errorf("Run = %v, want nil", err)
+				}
+				time.Sleep(time.Hour)
+				if during != tt.want || w.count() != tt.want {
+					t.Errorf("warnings = %d during the hook, %q in all; want %d", during, w.msgs, tt.want)
+				}
+			})
+			if tt.want > 0 && !strings.Contains(strings.Join(w.msgs, "\n"), "Hook beforeStop[0] is still running") {
+				t.Errorf("warnings = %q, want one naming beforeStop[0]", w.msgs)
+			}
 		})
 	}
 }
