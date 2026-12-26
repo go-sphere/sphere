@@ -74,4 +74,4 @@ For complete documentation, visit [go-sphere.github.io](https://go-sphere.github
 
 ## License
 
-MIT License. See [LICENSE](LICENSE) for details.
+**sphere** is released under the MIT license. [See LICENSE](LICENSE) for details.
