@@ -10,6 +10,14 @@ changelog" below points at the ones most likely to surprise an upgrade.
 
 ### Breaking changes
 
+- sphere requires `httpx` v0.1.0-rc.2, which contains `httpx/stdx`. Remove
+  `github.com/go-sphere/httpx/stdx` from your `go.mod`; with both, the build
+  fails with `ambiguous import`. `stdx.New` now returns `*stdx.Engine`, so drop
+  assertions such as `stdx.New().(http.Handler)`, and a route that uses one
+  parameter name twice panics at registration. The Gin, Echo, Fiber and Hertz
+  adapters moved to `github.com/go-sphere/x`. The `httpx` changelog has the
+  details.
+
 - `search`, `search/meilisearch`, `server/service/reverseproxy` and
   `utils/exp/captcha` moved to the `github.com/go-sphere/x` module. Update the
   imports:

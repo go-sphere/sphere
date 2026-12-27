@@ -156,7 +156,7 @@ func serve(t *testing.T, opts []Option, setup func(httpx.Engine), target string)
 	}
 	routes(app.Group(""))
 	w := httptest.NewRecorder()
-	app.(http.Handler).ServeHTTP(w, httptest.NewRequest(http.MethodGet, target, nil))
+	app.ServeHTTP(w, httptest.NewRequest(http.MethodGet, target, nil))
 	return w
 }
 
@@ -320,7 +320,7 @@ func TestGroupMiddlewareRunsInsideStack(t *testing.T) {
 	})
 	g.GET("/x", func(httpx.Context) error { return nil })
 	w := httptest.NewRecorder()
-	app.(http.Handler).ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/private/x", nil))
+	app.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/private/x", nil))
 	if len(be.entries) != 1 || be.entries[0].level != log.LevelError {
 		t.Fatalf("entries = %+v", be.entries)
 	}
@@ -348,7 +348,7 @@ func TestApplyRegistersNothingOnError(t *testing.T) {
 	}
 	app.Group("").GET("/ok", func(ctx httpx.Context) error { return ctx.NoContent(http.StatusNoContent) })
 	w := httptest.NewRecorder()
-	app.(http.Handler).ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/ok", nil))
+	app.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/ok", nil))
 	if w.Header().Get(requestid.DefaultHeader) != "" {
 		t.Fatal("middleware was registered despite the error")
 	}

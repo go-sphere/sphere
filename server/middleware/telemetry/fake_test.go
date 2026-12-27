@@ -3,7 +3,6 @@ package telemetry
 import (
 	"context"
 	"errors"
-	"net/http"
 	"net/http/httptest"
 	"sync"
 	"testing"
@@ -183,7 +182,7 @@ func serve(t *testing.T, mws []httpx.Middleware, setup func(httpx.Router), metho
 		req.Header[k] = []string{v}
 	}
 	w := httptest.NewRecorder()
-	app.(http.Handler).ServeHTTP(w, req)
+	app.ServeHTTP(w, req)
 	return w
 }
 

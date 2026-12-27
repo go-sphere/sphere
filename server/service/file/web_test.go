@@ -97,7 +97,7 @@ func TestLocalFileServiceOverHTTP(t *testing.T) {
 
 	do := func(method, url, body string) *httptest.ResponseRecorder {
 		rec := httptest.NewRecorder()
-		engine.(http.Handler).ServeHTTP(rec, httptest.NewRequest(method, url, strings.NewReader(body)))
+		engine.ServeHTTP(rec, httptest.NewRequest(method, url, strings.NewReader(body)))
 		return rec
 	}
 	auth, err := adapter.GenerateUploadAuth(t.Context(), storage.UploadAuthRequest{FileName: "a.txt", Dir: "u/1"})

@@ -69,7 +69,7 @@ func TestHealthzMountsOnEngine(t *testing.T) {
 	if err := httpz.MountStdAll(app.Group(""), HealthzPath, HealthzHandler(), http.MethodGet); err != nil {
 		t.Fatal(err)
 	}
-	if w := get(t, app.(http.Handler), http.MethodGet, HealthzPath); w.Code != 200 {
+	if w := get(t, app, http.MethodGet, HealthzPath); w.Code != 200 {
 		t.Fatalf("code = %d", w.Code)
 	}
 }

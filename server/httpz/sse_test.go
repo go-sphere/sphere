@@ -647,7 +647,7 @@ func TestWithSSELateSendAfterStreamReturns(t *testing.T) {
 			handled := make(chan struct{})
 			go func() {
 				defer close(handled)
-				engine.(http.Handler).ServeHTTP(w, httptest.NewRequest(http.MethodGet, "http://example.com/sse", nil))
+				engine.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "http://example.com/sse", nil))
 			}()
 			<-returned
 			time.Sleep(30 * time.Millisecond)
@@ -699,7 +699,7 @@ func TestWithSSERetryWriteFailureCancelsProducer(t *testing.T) {
 		}, nil
 	}, WithSSEHeartbeat(0), WithSSERetry(time.Second)))
 
-	go engine.(http.Handler).ServeHTTP(failWriter{httptest.NewRecorder()}, httptest.NewRequest(http.MethodGet, "http://example.com/sse", nil))
+	go engine.ServeHTTP(failWriter{httptest.NewRecorder()}, httptest.NewRequest(http.MethodGet, "http://example.com/sse", nil))
 
 	select {
 	case err := <-sendErr:

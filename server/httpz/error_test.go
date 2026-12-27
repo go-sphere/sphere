@@ -59,15 +59,11 @@ func TestAbortWithJsonError_ReplacesAbandonedContentType(t *testing.T) {
 	})
 	engine := stdx.New()
 	engine.Group("").GET("/export", handler)
-	server, ok := engine.(http.Handler)
-	if !ok {
-		t.Fatal("stdx engine is not an http.Handler")
-	}
 
 	for _, fail := range []string{"error", "nil", "panic"} {
 		t.Run(fail, func(t *testing.T) {
 			rec := httptest.NewRecorder()
-			server.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/export?fail="+fail, nil))
+			engine.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/export?fail="+fail, nil))
 			if rec.Code != http.StatusInternalServerError {
 				t.Fatalf("status = %d, want 500", rec.Code)
 			}

@@ -449,7 +449,7 @@ func TestClientCanceledThroughWithJsonAndUnrelatedCancel(t *testing.T) {
 		app.Use(mws...)
 		app.Group("").GET("/cancel", handler)
 		req := httptest.NewRequest(http.MethodGet, "/cancel", nil).WithContext(reqCtx)
-		app.(http.Handler).ServeHTTP(httptest.NewRecorder(), req)
+		app.ServeHTTP(httptest.NewRecorder(), req)
 	}
 
 	canceledReqCtx, cancelReq := context.WithCancel(t.Context())

@@ -115,7 +115,7 @@ func TestWithSSETeardownWaitsForTheProducer(t *testing.T) {
 
 			handled := make(chan bool, 1)
 			go func() {
-				engine.(http.Handler).ServeHTTP(w, httptest.NewRequest(http.MethodGet, "http://example.com/sse", nil).WithContext(reqCtx))
+				engine.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "http://example.com/sse", nil).WithContext(reqCtx))
 				handled <- exited.Load()
 			}()
 			select {

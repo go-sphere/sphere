@@ -60,10 +60,8 @@ github.com/go-playground/form/v4 v4.5.1 h1:b+rich49d6Cj0dlRKunTmMD/pteoElnD+gpk1
 github.com/go-playground/form/v4 v4.5.1/go.mod h1:YbN7U9uNnXsOA1Ac050LOZ2AY6yScYl26mhrhoLpmlM=
 github.com/go-sphere/confstore v0.1.0-rc.1 h1:pkPajqqlxUfPz/+f6nUjZ6QUQVjCU+yyLWt/gf/n+/s=
 github.com/go-sphere/confstore v0.1.0-rc.1/go.mod h1:iZU3NFfMOgfzlJSh3i3NnPGoG0nSDo4eiIbxdOYPBV0=
-github.com/go-sphere/httpx v0.1.0-rc.1 h1:C2uBpVpJIwiJnWNBK05ZnOolR546cSV37ULtOP8ozmM=
-github.com/go-sphere/httpx v0.1.0-rc.1/go.mod h1:Ax1OSjws2m1bP44KFObMzPrroThH+a/8N6ACU5a2rYg=
-github.com/go-sphere/httpx/stdx v0.1.0-rc.1 h1:e9hA9CY+oIf1UMxOq4oi8OBLbdYnkxzYHW3A1pXXU20=
-github.com/go-sphere/httpx/stdx v0.1.0-rc.1/go.mod h1:nlhQJaENO63CudIA51ltlI9p8D7DuO9B9oNMv3qM8iM=
+github.com/go-sphere/httpx v0.1.0-rc.2 h1:vd1Egm8b9WN7i20p9q84cAxzKtBA27UgJIknzM16UvE=
+github.com/go-sphere/httpx v0.1.0-rc.2/go.mod h1:iQQ0Yv05nAr1mmgrbxFnY4c9UP/iD/uhSRbxildrF34=
 github.com/gofrs/flock v0.13.2 h1:9o62TArG4T0f8L46kSf8sLtNUGvJEfiCK9md7/ilko0=
 github.com/gofrs/flock v0.13.2/go.mod h1:OEjpF6MC2Plt1fLXTTgXwnZohWbs/Alxf2i1qTne/Vg=
 github.com/golang-jwt/jwt/v5 v5.3.1 h1:kYf81DTWFe7t+1VvL7eS+jKFVWaUnK9cB1qbwn63YCY=

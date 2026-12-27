@@ -33,12 +33,7 @@ func ExampleNewCDNAdapter() {
 	}
 
 	engine := stdx.New()
-	handler, ok := engine.(http.Handler)
-	if !ok {
-		fmt.Println("engine is not an http.Handler")
-		return
-	}
-	server := httptest.NewServer(handler)
+	server := httptest.NewServer(engine)
 	defer server.Close()
 
 	fs, err := fileserver.NewCDNAdapter(fileserver.Config{

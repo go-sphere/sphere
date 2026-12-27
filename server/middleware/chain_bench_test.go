@@ -86,12 +86,11 @@ func BenchmarkRealStack(b *testing.B) {
 			} else {
 				app.Group("/api").Group("/admin").GET("/route", leaf)
 			}
-			handler := app.(http.Handler)
 
 			req := httptest.NewRequest(http.MethodGet, "/api/admin/route", nil)
 			req.Header.Set(auth.AuthorizationHeader, "token")
 			w := &discardWriter{header: make(http.Header)}
-			handler.ServeHTTP(w, req)
+			app.ServeHTTP(w, req)
 			if w.status != http.StatusNoContent {
 				b.Fatalf("status = %d, want %d", w.status, http.StatusNoContent)
 			}
@@ -99,7 +98,7 @@ func BenchmarkRealStack(b *testing.B) {
 			b.ReportAllocs()
 			for b.Loop() {
 				clear(w.header)
-				handler.ServeHTTP(w, req)
+				app.ServeHTTP(w, req)
 			}
 		})
 	}

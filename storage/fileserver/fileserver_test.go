@@ -502,12 +502,11 @@ func TestLimitedBodyMaxInt64AndMaxBytesErrorStatus(t *testing.T) {
 	}
 
 	engine := stdx.New()
-	httpHandler := engine.(http.Handler)
 	srv.RegisterFileUploader(engine.Group("/upload"))
 
 	req := httptest.NewRequest(http.MethodPut, "/upload/tok-max", strings.NewReader("payload"))
 	rec := httptest.NewRecorder()
-	httpHandler.ServeHTTP(rec, req)
+	engine.ServeHTTP(rec, req)
 	if rec.Code != http.StatusRequestEntityTooLarge {
 		t.Fatalf("uploader with MaxBytesError status = %d, want %d (body %s)", rec.Code, http.StatusRequestEntityTooLarge, rec.Body.String())
 	}
@@ -551,7 +550,7 @@ func TestDownloaderAnswersHeadWithoutReadingTheBody(t *testing.T) {
 		engine := stdx.New()
 		fs.RegisterFileDownloader(engine.Group("/files"))
 		rec := httptest.NewRecorder()
-		engine.(http.Handler).ServeHTTP(rec, httptest.NewRequest(method, "/files/docs/hello.txt", nil))
+		engine.ServeHTTP(rec, httptest.NewRequest(method, "/files/docs/hello.txt", nil))
 		return rec
 	}
 

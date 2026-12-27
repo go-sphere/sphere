@@ -28,11 +28,7 @@ import (
 func newEngine(t *testing.T) (httpx.Engine, http.Handler) {
 	t.Helper()
 	engine := stdx.New()
-	handler, ok := engine.(http.Handler)
-	if !ok {
-		t.Fatalf("stdx engine %T is not an http.Handler", engine)
-	}
-	return engine, handler
+	return engine, engine
 }
 
 func TestFileServerUploadAndDownloadOverHTTP(t *testing.T) {
