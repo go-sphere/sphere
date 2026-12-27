@@ -2,15 +2,17 @@
 
 `scripts/check-api-compat.sh` compares the current module with the latest
 release tag using `golang.org/x/exp/cmd/apidiff`. The baseline tag is resolved
-with `git describe --tags --abbrev=0 --match 'v[0-9]*'`; when that tag points
-at HEAD the script falls back to the previous tag, since a tagged HEAD is the
-release itself. Set `API_BASELINE_VERSION` to measure against a different tag.
+with `git describe --tags --abbrev=0 --match 'v[0-9]*' --exclude 'v*-*'`, which
+skips pre-releases such as `v0.1.0-rc.1`: the list keeps its entries until the
+full release. When that tag points at HEAD the script falls back to the previous
+tag, since a tagged HEAD is the release itself. Set `API_BASELINE_VERSION` to
+measure against a different tag.
 
 `api-incompatibilities.txt` is the active allowlist: it records incompatible
-changes, relative to the latest release tag, that are accepted. The check
+changes, relative to the latest full release tag, that are accepted. The check
 fails when apidiff reports a change the file does not contain, and when the
 file contains an entry apidiff does not report. The second half keeps the list
-honest across releases: once a release is tagged it becomes the baseline, the
+honest across releases: once a full release is tagged it becomes the baseline, the
 changes it shipped are no longer reported, and their entries must be removed
 in the first commit after the tag — left behind, they would accept the same
 break again if the symbol were restored and later removed. `CHANGELOG.md`

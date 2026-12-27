@@ -1,9 +1,9 @@
 # Incompatible API changes reported by apidiff between the resolved baseline
-# (the latest release tag, or API_BASELINE_VERSION when set) and HEAD that are
+# (the latest full release tag, or API_BASELINE_VERSION when set) and HEAD that are
 # accepted. Entries must match apidiff's output exactly; comment blocks are
 # semantic notes for upgraders.
 #
-# The list is emptied when a release is tagged: the new tag becomes the
+# The list is emptied when a full release, not a pre-release, is tagged: the new tag becomes the
 # baseline, apidiff stops reporting what that release shipped, and the check
 # rejects entries it no longer reports. The changes themselves stay recorded
 # under the release's "Breaking changes" heading in CHANGELOG.md.

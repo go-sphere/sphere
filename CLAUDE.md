@@ -146,7 +146,7 @@ Tests are co-located with source as `_test.go` files. Cross-driver contract test
 
 The public API is a contract with downstream layouts; preserve backward compatibility of exported identifiers unless a break has been explicitly approved.
 
-- `make api-compat` (`scripts/check-api-compat.sh`) diffs the API against the latest `v*` tag with `apidiff`. Every reported incompatibility must be listed in `compat/api-incompatibilities.txt`, and every entry there must still be reported — stale entries fail the check. The list is reset in the first commit after each release tag.
+- `make api-compat` (`scripts/check-api-compat.sh`) diffs the API against the latest full release tag (pre-releases are skipped) with `apidiff`. Every reported incompatibility must be listed in `compat/api-incompatibilities.txt`, and every entry there must still be reported — stale entries fail the check. The list is reset in the first commit after each full release tag, not after a pre-release.
 - Runtime behaviour changes with an unchanged signature go in `compat/behavior-changes.md` under `## Unreleased`, each with a `Contract test:` line naming the test that pins it (or `none`).
 - User-visible changes go in the `## Unreleased` section of `CHANGELOG.md`.
 - `internal/compatconsumer` is a compile-only consumer of the primary public contracts; update it when such a contract changes on purpose.
