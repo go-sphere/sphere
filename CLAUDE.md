@@ -106,7 +106,6 @@ This is the `github.com/go-sphere/sphere` Go module — a library-only collectio
 - `make verify` — run `make check` plus race-enabled tests.
 - `make api-compat` — check public Go API compatibility against the tagged baseline via `apidiff`.
 - `make cover` — coverage via `-coverpkg`, so drivers exercised only by the `<pkg>/test` contract suites are credited (plain `go test -cover` shows them at 0%). Writes `coverage.out`; informational, not a CI gate.
-- `TAG=v0.0.1 make add-tags` / `make del-tags` — release tag management (signed tags pushed to origin). Never run without explicit approval.
 
 CI (`.github/workflows/build.yml`) runs tidy-check, build, lint, test, `go test -race ./...` and `make api-compat`, so `make verify && make api-compat` reproduces it locally.
 

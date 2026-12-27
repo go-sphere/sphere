@@ -7,7 +7,7 @@ export GOWORK := off
 
 .DEFAULT_GOAL := check
 
-.PHONY: deps-update tidy tidy-check fmt build test lint check verify cover api-compat add-tags del-tags
+.PHONY: deps-update tidy tidy-check fmt build test lint check verify cover api-compat
 
 # GOPRIVATE skips the module proxy, which lags behind freshly pushed tags.
 deps-update: export GOPRIVATE := github.com/go-sphere/*
@@ -58,13 +58,3 @@ cover:
 
 api-compat:
 	./scripts/check-api-compat.sh
-
-add-tags:
-	@test -n "$(TAG)" || { echo "TAG is required: make add-tags TAG=v0.0.1"; exit 1; }
-	git tag -s "$(TAG)" -m "$(TAG)"
-	git push origin "refs/tags/$(TAG)"
-	@echo "GOPROXY=direct GONOSUMDB=github.com/go-sphere/sphere go get github.com/go-sphere/sphere@$(TAG)"
-
-del-tags:
-	@test -n "$(TAG)" || { echo "TAG is required: make del-tags TAG=v0.0.1"; exit 1; }
-	-git tag -d "$(TAG)"
