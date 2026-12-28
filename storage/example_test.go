@@ -148,7 +148,7 @@ func ExampleResolveUploadTTL() {
 	// 2h0m0s
 }
 
-// ExampleFileLister pages through keys with the optional FileLister
+// ExampleFileLister pages through files with the optional FileLister
 // capability, probing for it with a type assertion.
 func ExampleFileLister() {
 	client, cleanup, err := newLocalStore()
@@ -174,12 +174,14 @@ func ExampleFileLister() {
 	}
 	cursor := ""
 	for {
-		keys, next, err := lister.ListFiles(ctx, "img/", cursor, 2)
+		files, next, err := lister.ListFiles(ctx, "img/", cursor, 2)
 		if err != nil {
 			fmt.Println(err)
 			return
 		}
-		fmt.Println(keys)
+		for _, file := range files {
+			fmt.Println(file.Key, file.Size)
+		}
 		// Stop on an empty cursor, not on a short or empty page.
 		if next == "" {
 			break
@@ -187,6 +189,7 @@ func ExampleFileLister() {
 		cursor = next
 	}
 	// Output:
-	// [img/a.png img/b.png]
-	// [img/c.png]
+	// img/a.png 1
+	// img/b.png 1
+	// img/c.png 1
 }

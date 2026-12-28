@@ -303,18 +303,26 @@ func (n *Client) StatFile(ctx context.Context, key string) (storage.FileInfo, er
 		return storage.FileInfo{}, err
 	}
 	return storage.FileInfo{
-		MIME: info.MimeType,
-		Size: info.Fsize,
+		Key:     key,
+		MIME:    info.MimeType,
+		Size:    info.Fsize,
+		ModTime: putTime(info.PutTime),
 	}, nil
 }
 
-// ListFiles enumerates object keys under prefix with cursor-based pagination.
+// putTime converts a Qiniu upload time, which counts 100 ns units since the
+// Unix epoch.
+func putTime(t int64) time.Time {
+	return time.Unix(0, t*100)
+}
+
+// ListFiles enumerates objects under prefix with cursor-based pagination.
 // It implements storage.FileLister on top of the Qiniu list API, using the
 // marker as the cursor. The returned next cursor is non-empty only when more
 // objects remain. limit is clamped to 1000; a non-positive limit means 1000.
 // Keys not in storage.NormalizeKey form are skipped, so a page can hold fewer
-// keys than the backend returned, or none, while more remain.
-func (n *Client) ListFiles(ctx context.Context, prefix, cursor string, limit int) ([]string, string, error) {
+// files than the backend returned, or none, while more remain.
+func (n *Client) ListFiles(ctx context.Context, prefix, cursor string, limit int) ([]storage.FileInfo, string, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -338,17 +346,22 @@ func (n *Client) ListFiles(ctx context.Context, prefix, cursor string, limit int
 	if ret == nil {
 		return nil, "", nil
 	}
-	keys := make([]string, 0, len(ret.Items))
+	files := make([]storage.FileInfo, 0, len(ret.Items))
 	for _, item := range ret.Items {
 		if isAddressableKey(item.Key) {
-			keys = append(keys, item.Key)
+			files = append(files, storage.FileInfo{
+				Key:     item.Key,
+				MIME:    item.MimeType,
+				Size:    item.Fsize,
+				ModTime: putTime(item.PutTime),
+			})
 		}
 	}
 	next := ""
 	if hasNext {
 		next = ret.Marker
 	}
-	return keys, next, nil
+	return files, next, nil
 }
 
 // IsFileExists checks whether a file exists in the Qiniu Cloud Object Storage bucket.

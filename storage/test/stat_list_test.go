@@ -7,6 +7,7 @@ import (
 	"math"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/go-sphere/sphere/storage"
 	"github.com/go-sphere/sphere/storage/kvcache"
@@ -59,12 +60,17 @@ func testFileStaterContract(t *testing.T, store storage.Storage) {
 
 	const key = "docs/readme.txt"
 	const body = "hello world"
+	start := time.Now()
 	putFile(t, ctx, store, key, body)
 
 	info, err := stater.StatFile(ctx, key)
 	if err != nil {
 		t.Fatalf("StatFile() error = %v", err)
 	}
+	if info.Key != key {
+		t.Fatalf("StatFile() key = %q, want %q", info.Key, key)
+	}
+	assertRecent(t, info.ModTime, start)
 	if info.Size != int64(len(body)) {
 		t.Fatalf("StatFile() size = %d, want %d", info.Size, len(body))
 	}
@@ -119,15 +125,30 @@ func testFileListerContract(t *testing.T, store storage.Storage) {
 	}
 
 	t.Run("prefix filters and sorts", func(t *testing.T) {
-		keys, next, err := lister.ListFiles(ctx, "list/", "", 10)
+		files, next, err := lister.ListFiles(ctx, "list/", "", 10)
 		if err != nil {
 			t.Fatalf("ListFiles() error = %v", err)
 		}
 		want := []string{"list/a.txt", "list/b.txt", "list/c.txt"}
-		assertKeys(t, keys, want)
+		assertKeys(t, files, want)
 		if next != "" {
 			t.Fatalf("next = %q, want empty (full page fit)", next)
 		}
+	})
+
+	t.Run("files carry size and modification time", func(t *testing.T) {
+		start := time.Now()
+		putFile(t, ctx, store, "meta/a.txt", "hello world")
+		t.Cleanup(func() { _ = store.DeleteFile(ctx, "meta/a.txt") })
+		files, _, err := lister.ListFiles(ctx, "meta/", "", 10)
+		if err != nil {
+			t.Fatalf("ListFiles() error = %v", err)
+		}
+		assertKeys(t, files, []string{"meta/a.txt"})
+		if files[0].Size != int64(len("hello world")) {
+			t.Fatalf("size = %d, want %d", files[0].Size, len("hello world"))
+		}
+		assertRecent(t, files[0].ModTime, start)
 	})
 
 	t.Run("cursor pagination", func(t *testing.T) {
@@ -169,19 +190,19 @@ func testFileListerContract(t *testing.T, store storage.Storage) {
 	})
 
 	t.Run("empty prefix lists everything", func(t *testing.T) {
-		keys, _, err := lister.ListFiles(ctx, "", "", 100)
+		files, _, err := lister.ListFiles(ctx, "", "", 100)
 		if err != nil {
 			t.Fatalf("ListFiles() error = %v", err)
 		}
-		assertKeys(t, keys, []string{"list/a.txt", "list/b.txt", "list/c.txt", "other/d.txt"})
+		assertKeys(t, files, []string{"list/a.txt", "list/b.txt", "list/c.txt", "other/d.txt"})
 	})
 
 	t.Run("huge limit is an upper bound, not an allocation size", func(t *testing.T) {
-		keys, next, err := lister.ListFiles(ctx, "list/", "", math.MaxInt)
+		files, next, err := lister.ListFiles(ctx, "list/", "", math.MaxInt)
 		if err != nil {
 			t.Fatalf("ListFiles() error = %v", err)
 		}
-		assertKeys(t, keys, []string{"list/a.txt", "list/b.txt", "list/c.txt"})
+		assertKeys(t, files, []string{"list/a.txt", "list/b.txt", "list/c.txt"})
 		if next != "" {
 			t.Fatalf("next = %q, want empty", next)
 		}
@@ -223,14 +244,14 @@ func TestFileListerSkipsUnaddressableKeys(t *testing.T) {
 					if pages > 20 {
 						t.Fatalf("limit %d: listing did not terminate", limit)
 					}
-					keys, next, err := lister.ListFiles(ctx, "", cursor, limit)
+					files, next, err := lister.ListFiles(ctx, "", cursor, limit)
 					if err != nil {
 						t.Fatalf("limit %d: ListFiles() error = %v", limit, err)
 					}
-					if len(keys) > limit {
-						t.Fatalf("limit %d: page has %d keys", limit, len(keys))
+					if len(files) > limit {
+						t.Fatalf("limit %d: page has %d files", limit, len(files))
 					}
-					got = append(got, keys...)
+					got = append(got, fileKeys(files)...)
 					if next == "" {
 						break
 					}
@@ -263,8 +284,26 @@ func TestOptionalCapabilitiesAreProbed(t *testing.T) {
 	}
 }
 
-func assertKeys(t *testing.T, got, want []string) {
+func fileKeys(files []storage.FileInfo) []string {
+	keys := make([]string, len(files))
+	for i, file := range files {
+		keys[i] = file.Key
+	}
+	return keys
+}
+
+// assertRecent checks got against a write that began at start. Backends keep
+// times to the second or millisecond, so it allows for truncation.
+func assertRecent(t *testing.T, got, start time.Time) {
 	t.Helper()
+	if got.Before(start.Add(-2*time.Second)) || got.After(time.Now().Add(2*time.Second)) {
+		t.Fatalf("ModTime = %v, want about %v", got, start)
+	}
+}
+
+func assertKeys(t *testing.T, files []storage.FileInfo, want []string) {
+	t.Helper()
+	got := fileKeys(files)
 	if len(got) != len(want) {
 		t.Fatalf("keys = %v, want %v", got, want)
 	}

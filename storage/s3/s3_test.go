@@ -246,14 +246,14 @@ func TestS3ClientListFilesPaging(t *testing.T) {
 		if pages > 10 {
 			t.Fatal("ListFiles did not terminate")
 		}
-		keys, next, err := client.ListFiles(ctx, "/list/", cursor, 3)
+		files, next, err := client.ListFiles(ctx, "/list/", cursor, 3)
 		if err != nil {
 			t.Fatalf("ListFiles() error = %v", err)
 		}
-		if len(keys) > 3 {
-			t.Fatalf("ListFiles() returned %d keys, limit 3", len(keys))
+		if len(files) > 3 {
+			t.Fatalf("ListFiles() returned %d keys, limit 3", len(files))
 		}
-		got = append(got, keys...)
+		got = append(got, fileKeys(files)...)
 		if next == "" {
 			break
 		}
@@ -263,9 +263,9 @@ func TestS3ClientListFilesPaging(t *testing.T) {
 		t.Fatalf("listed %v, want %v", got, want)
 	}
 
-	keys, next, err := client.ListFiles(ctx, "", "", 0)
-	if err != nil || len(keys) != 6 || next != "" {
-		t.Fatalf("ListFiles(all, default limit) = %v, %q, %v", keys, next, err)
+	files, next, err := client.ListFiles(ctx, "", "", 0)
+	if err != nil || len(files) != 6 || next != "" {
+		t.Fatalf("ListFiles(all, default limit) = %v, %q, %v", fileKeys(files), next, err)
 	}
 }
 
@@ -342,7 +342,7 @@ func TestS3ClientListFilesCanceledBetweenPages(t *testing.T) {
 		}
 		client.client = mc
 
-		keys, next, err := client.ListFiles(ctx, "list/", "", 10)
+		files, next, err := client.ListFiles(ctx, "list/", "", 10)
 		cancel()
 		switch {
 		case err != nil:
@@ -350,8 +350,8 @@ func TestS3ClientListFilesCanceledBetweenPages(t *testing.T) {
 				t.Fatalf("ListFiles() error = %v, want context.Canceled", err)
 			}
 			canceled++
-		case next != "" || !slices.Equal(keys, want):
-			t.Fatalf("ListFiles() = %v, %q, nil after cancel, want an error or the full listing", keys, next)
+		case next != "" || !slices.Equal(fileKeys(files), want):
+			t.Fatalf("ListFiles() = %v, %q, nil after cancel, want an error or the full listing", fileKeys(files), next)
 		}
 	}
 	if canceled == 0 {
@@ -692,12 +692,12 @@ func TestS3ClientValidationAndContext(t *testing.T) {
 	if _, err := client.UploadFile(nilCtx, strings.NewReader("ok"), "dir/nilctx.txt"); err != nil {
 		t.Fatalf("UploadFile(nil ctx) error = %v", err)
 	}
-	keys, next, err := client.ListFiles(nilCtx, "///dir/", "", 10)
+	files, next, err := client.ListFiles(nilCtx, "///dir/", "", 10)
 	if err != nil {
 		t.Fatalf("ListFiles(nil ctx) error = %v", err)
 	}
-	if next != "" || !slices.Equal(keys, []string{"dir/nilctx.txt"}) {
-		t.Fatalf("ListFiles(///dir/) = %v, %q, want [dir/nilctx.txt], empty", keys, next)
+	if next != "" || !slices.Equal(fileKeys(files), []string{"dir/nilctx.txt"}) {
+		t.Fatalf("ListFiles(///dir/) = %v, %q, want [dir/nilctx.txt], empty", fileKeys(files), next)
 	}
 	if info, err := client.StatFile(nilCtx, "dir/nilctx.txt"); err != nil || info.Size != 2 {
 		t.Fatalf("StatFile(nil ctx) = %+v, %v; want size 2", info, err)
@@ -720,4 +720,12 @@ func TestS3ClientValidationAndContext(t *testing.T) {
 	if obj.MIME != "application/octet-stream" {
 		t.Fatalf("stored MIME = %q, want application/octet-stream", obj.MIME)
 	}
+}
+
+func fileKeys(files []storage.FileInfo) []string {
+	keys := make([]string, len(files))
+	for i, file := range files {
+		keys[i] = file.Key
+	}
+	return keys
 }

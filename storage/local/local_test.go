@@ -220,12 +220,12 @@ func TestClient_ListFilesHidesTempFiles(t *testing.T) {
 		t.Fatalf("write orphan: %v", e)
 	}
 
-	keys, _, err := client.ListFiles(ctx, "", "", 10)
+	files, _, err := client.ListFiles(ctx, "", "", 10)
 	if err != nil {
 		t.Fatalf("ListFiles() error = %v", err)
 	}
-	if len(keys) != 1 || keys[0] != "real.bin" {
-		t.Fatalf("keys = %v, want [real.bin]", keys)
+	if len(files) != 1 || files[0].Key != "real.bin" {
+		t.Fatalf("keys = %v, want [real.bin]", files)
 	}
 }
 
@@ -460,12 +460,12 @@ func TestClient_ListFilesSymlinkRoot(t *testing.T) {
 		t.Fatalf("UploadFile() error = %v", e)
 	}
 
-	keys, next, err := client.ListFiles(ctx, "", "", 0)
+	files, next, err := client.ListFiles(ctx, "", "", 0)
 	if err != nil {
 		t.Fatalf("ListFiles() error = %v", err)
 	}
-	if len(keys) != 1 || keys[0] != "a/b.txt" || next != "" {
-		t.Fatalf("ListFiles() = %v, %q, want [a/b.txt], \"\"", keys, next)
+	if len(files) != 1 || files[0].Key != "a/b.txt" || next != "" {
+		t.Fatalf("ListFiles() = %v, %q, want [a/b.txt], \"\"", files, next)
 	}
 
 	for _, key := range []string{"../escape.txt", "a/../../escape.txt", "/../escape.txt"} {

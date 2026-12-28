@@ -166,14 +166,14 @@ func TestClientListFilesPaging(t *testing.T) {
 			t.Fatal("ListFiles did not terminate")
 		}
 		// A leading separator on the prefix is tolerated.
-		keys, next, err := client.ListFiles(ctx, "/list/", cursor, 2)
+		files, next, err := client.ListFiles(ctx, "/list/", cursor, 2)
 		if err != nil {
 			t.Fatalf("ListFiles() error = %v", err)
 		}
-		if len(keys) > 2 {
-			t.Fatalf("ListFiles() returned %d keys, limit 2", len(keys))
+		if len(files) > 2 {
+			t.Fatalf("ListFiles() returned %d keys, limit 2", len(files))
 		}
-		got = append(got, keys...)
+		got = append(got, fileKeys(files)...)
 		if next == "" {
 			break
 		}
@@ -189,9 +189,9 @@ func TestClientListFilesPaging(t *testing.T) {
 
 	// Out-of-range limits fall back to Kodo's maximum instead of erroring.
 	for _, limit := range []int{0, -1, 5000} {
-		keys, next, err := client.ListFiles(ctx, "", "", limit)
-		if err != nil || len(keys) != 6 || next != "" {
-			t.Fatalf("ListFiles(limit=%d) = %v, %q, %v", limit, keys, next, err)
+		files, next, err := client.ListFiles(ctx, "", "", limit)
+		if err != nil || len(files) != 6 || next != "" {
+			t.Fatalf("ListFiles(limit=%d) = %v, %q, %v", limit, fileKeys(files), next, err)
 		}
 	}
 }
@@ -580,11 +580,19 @@ func TestQiniuPlainScopedAndValidation(t *testing.T) {
 	}
 
 	var nilCtx context.Context
-	keys, next, err := client.ListFiles(nilCtx, "///blobs/", "", 10)
+	files, next, err := client.ListFiles(nilCtx, "///blobs/", "", 10)
 	if err != nil {
 		t.Fatalf("ListFiles(nil ctx) error = %v", err)
 	}
-	if next != "" || !slices.Equal(keys, []string{"blobs/opaque"}) {
-		t.Fatalf("ListFiles(///blobs/) = %v, %q, want [blobs/opaque], empty", keys, next)
+	if next != "" || !slices.Equal(fileKeys(files), []string{"blobs/opaque"}) {
+		t.Fatalf("ListFiles(///blobs/) = %v, %q, want [blobs/opaque], empty", fileKeys(files), next)
 	}
+}
+
+func fileKeys(files []storage.FileInfo) []string {
+	keys := make([]string, len(files))
+	for i, file := range files {
+		keys[i] = file.Key
+	}
+	return keys
 }

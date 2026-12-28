@@ -144,14 +144,14 @@ func (a *FileServer) Close() error {
 }
 
 // GenerateURL returns the public download URL for key under Config.GetBase;
-// see urlhandler.Handler.GenerateURL. params are ignored.
-func (a *FileServer) GenerateURL(key string, params ...url.Values) string {
-	return a.handler.GenerateURL(key, params...)
+// see urlhandler.Handler.GenerateURL.
+func (a *FileServer) GenerateURL(key string) string {
+	return a.handler.GenerateURL(key)
 }
 
 // GenerateURLs returns GenerateURL for each key, in order.
-func (a *FileServer) GenerateURLs(keys []string, params ...url.Values) []string {
-	return a.handler.GenerateURLs(keys, params...)
+func (a *FileServer) GenerateURLs(keys []string) []string {
+	return a.handler.GenerateURLs(keys)
 }
 
 // ExtractKeyFromURL extracts the key from a URL under Config.GetBase, or ""

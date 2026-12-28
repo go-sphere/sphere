@@ -66,3 +66,18 @@
 - ./cache/memory.(*Cache[T]).SetAllowAsyncWrites: removed
 - ./cache/memory.(*Cache[[]byte]).SetAllowAsyncWrites: removed
 - ./cache/memory.NewMemoryCacheWithRistretto: changed from func[T any](*github.com/dgraph-io/ristretto/v2.Cache[string, T], bool, bool) *Cache[T] to func[T any](*github.com/dgraph-io/ristretto/v2.Cache[string, T], bool) *Cache[T]
+
+# A listing returned keys only, so a cleanup job could not tell how old a file
+# was. ListFiles returns storage.FileInfo, which gained Key and ModTime.
+- ./storage.FileLister.ListFiles: changed from func(context.Context, string, string, int) ([]string, string, error) to func(context.Context, string, string, int) ([]FileInfo, string, error)
+- ./storage/local.(*Client).ListFiles: changed from func(context.Context, string, string, int) ([]string, string, error) to func(context.Context, string, string, int) ([]github.com/go-sphere/sphere/storage.FileInfo, string, error)
+- ./storage/qiniu.(*Client).ListFiles: changed from func(context.Context, string, string, int) ([]string, string, error) to func(context.Context, string, string, int) ([]github.com/go-sphere/sphere/storage.FileInfo, string, error)
+- ./storage/s3.(*Client).ListFiles: changed from func(context.Context, string, string, int) ([]string, string, error) to func(context.Context, string, string, int) ([]github.com/go-sphere/sphere/storage.FileInfo, string, error)
+
+# Every implementation ignored params. Append a query to the returned URL.
+- ./storage.URLHandler.GenerateURL: changed from func(string, ...net/url.Values) string to func(string) string
+- ./storage.URLHandler.GenerateURLs: changed from func([]string, ...net/url.Values) []string to func([]string) []string
+- ./storage/fileserver.(*FileServer).GenerateURL: changed from func(string, ...net/url.Values) string to func(string) string
+- ./storage/fileserver.(*FileServer).GenerateURLs: changed from func([]string, ...net/url.Values) []string to func([]string) []string
+- ./storage/urlhandler.(*Handler).GenerateURL: changed from func(string, ...net/url.Values) string to func(string) string
+- ./storage/urlhandler.(*Handler).GenerateURLs: changed from func([]string, ...net/url.Values) []string to func([]string) []string

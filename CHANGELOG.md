@@ -90,6 +90,31 @@ changelog" below points at the ones most likely to surprise an upgrade.
   ristretto offers no way around either. Writes are always applied before they
   return, as they were by default.
 
+- `storage.FileLister.ListFiles` returns file metadata instead of keys, and
+  `storage.FileInfo` has two more fields, `Key` and `ModTime`, which
+  `FileStater.StatFile` fills too:
+
+  | Before | After |
+  |---|---|
+  | `ListFiles(...) (keys []string, next string, err error)` | `ListFiles(...) (files []storage.FileInfo, next string, err error)` |
+
+  A job that deletes uploads nobody refers to has to skip recent ones, and no
+  method told when a file was written; adding up sizes took one `StatFile` per
+  file. Read `file.Key` where you used the key. `s3` leaves `MIME` empty in a
+  listing, because the S3 list API does not return it. A `FileInfo` literal
+  without field names no longer compiles.
+
+- `storage.URLHandler.GenerateURL` and `GenerateURLs` lose their `params`:
+
+  | Before | After |
+  |---|---|
+  | `GenerateURL(key string, params ...url.Values) string` | `GenerateURL(key string) string` |
+  | `GenerateURLs(keys []string, params ...url.Values) []string` | `GenerateURLs(keys []string) []string` |
+
+  Every driver ignored them, so a cache-busting `v=2` never reached the URL.
+  Append the query to the result yourself. Calls without `params` need no change;
+  a type of your own that implements the interface does.
+
 - `cache/redis`: `DelAll` returns `cache.ErrNotSupported` and deletes nothing. It
   ran `FLUSHDB`, so clearing a cache through the `Cache` interface also deleted
   queues and any other data in the same Redis database. Wrap the cache in

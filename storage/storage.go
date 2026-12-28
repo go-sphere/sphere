@@ -3,7 +3,6 @@ package storage
 import (
 	"context"
 	"io"
-	"net/url"
 	"time"
 )
 
@@ -11,14 +10,11 @@ import (
 // This interface enables URL-based access to stored files and reverse key lookup from URLs.
 type URLHandler interface {
 	// GenerateURL creates a public URL for accessing the file identified by the given key.
-	// Optional params are intended for query-string options; when multiple values are
-	// provided, only the first non-nil params is meaningful. An implementation may
-	// ignore params: the urlhandler.Handler used by every driver in this module does.
-	GenerateURL(key string, params ...url.Values) string
+	GenerateURL(key string) string
 
 	// GenerateURLs creates public URLs for multiple files in batch, one per key
-	// and in the same order. params are treated as in GenerateURL.
-	GenerateURLs(keys []string, params ...url.Values) []string
+	// and in the same order.
+	GenerateURLs(keys []string) []string
 
 	// ExtractKeyFromURL extracts the storage key from a public URL (or returns a
 	// bare key unchanged). It returns "" when the key cannot be extracted.
@@ -163,17 +159,23 @@ type FileDownloader interface {
 	DownloadFile(ctx context.Context, key string) (DownloadResult, error)
 }
 
-// FileInfo carries lightweight object metadata returned by FileStater.
+// FileInfo carries lightweight object metadata returned by FileStater and
+// FileLister.
 type FileInfo struct {
+	// Key is the storage key of the object, in NormalizeKey form.
+	Key string
 	// MIME is the content type of the object; it may be empty when the
-	// backend does not record one.
+	// backend does not record one. The s3 driver leaves it empty in a listing,
+	// because the S3 list API does not return it; StatFile does.
 	MIME string
 	// Size is the object size in bytes.
 	Size int64
+	// ModTime is when the object was last written.
+	ModTime time.Time
 }
 
 // FileStater is an optional capability for cheaply retrieving object metadata
-// (size and MIME type) without downloading the file body. Backends that expose
+// (size, MIME type and modification time) without downloading the file body. Backends that expose
 // a native stat/head operation implement it; callers should probe support with
 // a type assertion since it is intentionally kept out of the core Storage
 // interface.
@@ -183,27 +185,27 @@ type FileStater interface {
 	StatFile(ctx context.Context, key string) (FileInfo, error)
 }
 
-// FileLister is an optional capability for enumerating stored keys under a
+// FileLister is an optional capability for enumerating stored files under a
 // prefix using cursor-based pagination. Callers should probe support with a
 // type assertion; it is intentionally kept out of the core Storage interface.
 type FileLister interface {
-	// ListFiles returns up to limit keys under prefix, resuming after cursor
+	// ListFiles returns up to limit files under prefix, resuming after cursor
 	// (pass an empty cursor for the first page). The returned next cursor is
-	// non-empty when more keys may remain; feed it back on the following call.
+	// non-empty when more files may remain; feed it back on the following call.
 	// An empty next cursor signals the end of the listing.
 	//
 	// Iterate until the next cursor is empty, not until a page comes back empty:
-	// a backend may return a page with no keys while more remain. Treat the
+	// a backend may return a page with no files while more remain. Treat the
 	// cursor as opaque; some drivers return the last key of the page but others
 	// return a backend-specific marker, so never construct one. limit is an
 	// upper bound a driver may lower to its own maximum (Qiniu caps at 1000),
 	// so a short page does not mean the listing is finished either.
 	//
-	// Only keys already in NormalizeKey form are returned. A backend object
+	// Only files whose key is already in NormalizeKey form are returned. A backend object
 	// whose key NormalizeKey rejects or rewrites, such as an S3 folder marker
 	// "a/" or a key "a//b" written by another tool, is skipped: every other
 	// method would resolve it to a different object.
-	ListFiles(ctx context.Context, prefix, cursor string, limit int) (keys []string, next string, err error)
+	ListFiles(ctx context.Context, prefix, cursor string, limit int) (files []FileInfo, next string, err error)
 }
 
 // FileDeleter provides file deletion capabilities.

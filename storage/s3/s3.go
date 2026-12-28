@@ -350,19 +350,21 @@ func (s *Client) StatFile(ctx context.Context, key string) (storage.FileInfo, er
 		return storage.FileInfo{}, err
 	}
 	return storage.FileInfo{
-		MIME: info.ContentType,
-		Size: info.Size,
+		Key:     key,
+		MIME:    info.ContentType,
+		Size:    info.Size,
+		ModTime: info.LastModified,
 	}, nil
 }
 
-// ListFiles enumerates object keys under prefix with cursor-based pagination.
+// ListFiles enumerates objects under prefix with cursor-based pagination.
 // It implements storage.FileLister on top of the S3 ListObjects API using
 // StartAfter as an exclusive cursor. The returned next cursor is the last key
 // of the page when more objects remain, otherwise empty. A non-positive limit
-// means 1000. Keys not in storage.NormalizeKey form are skipped. It fails with
-// ctx.Err() when ctx ends before the listing is exhausted rather than
+// means 1000. Keys not in storage.NormalizeKey form are skipped. MIME
+// is empty: the S3 list API does not return it. It fails with ctx.Err() when ctx ends before the listing is exhausted rather than
 // returning a truncated page with an empty cursor.
-func (s *Client) ListFiles(ctx context.Context, prefix, cursor string, limit int) ([]string, string, error) {
+func (s *Client) ListFiles(ctx context.Context, prefix, cursor string, limit int) ([]storage.FileInfo, string, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -380,7 +382,7 @@ func (s *Client) ListFiles(ctx context.Context, prefix, cursor string, limit int
 		// One key past the page is enough to tell whether more remain.
 		MaxKeys: min(limit, maxListKeys-1) + 1,
 	})
-	keys := make([]string, 0, min(limit, maxListKeys))
+	files := make([]storage.FileInfo, 0, min(limit, maxListKeys))
 	next := ""
 	for object := range ch {
 		if object.Err != nil {
@@ -389,14 +391,18 @@ func (s *Client) ListFiles(ctx context.Context, prefix, cursor string, limit int
 		if !isAddressableKey(object.Key) {
 			continue
 		}
-		if len(keys) >= limit {
+		if len(files) >= limit {
 			// One object beyond the requested page means more remain; stop the
 			// listing early and surface a resume cursor.
-			next = keys[len(keys)-1]
+			next = files[len(files)-1].Key
 			cancel()
 			break
 		}
-		keys = append(keys, object.Key)
+		files = append(files, storage.FileInfo{
+			Key:     object.Key,
+			Size:    object.Size,
+			ModTime: object.LastModified,
+		})
 	}
 	// Drain any buffered entries so the ListObjects goroutine can exit cleanly
 	// after an early cancel.
@@ -410,7 +416,7 @@ func (s *Client) ListFiles(ctx context.Context, prefix, cursor string, limit int
 			return nil, "", err
 		}
 	}
-	return keys, next, nil
+	return files, next, nil
 }
 
 // IsFileExists checks whether a file exists in the S3-compatible storage bucket.

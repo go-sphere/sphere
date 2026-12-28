@@ -320,27 +320,34 @@ func (c *Client) StatFile(ctx context.Context, key string) (storage.FileInfo, er
 	if !stat.Mode().IsRegular() {
 		return storage.FileInfo{}, storageerr.ErrNotFound
 	}
-	return storage.FileInfo{
-		MIME: mime.TypeByExtension(path.Ext(normalizedKey)),
-		Size: stat.Size(),
-	}, nil
+	return fileInfo(normalizedKey, stat), nil
 }
 
-// ListFiles enumerates stored keys under prefix with cursor-based pagination.
+func fileInfo(key string, stat os.FileInfo) storage.FileInfo {
+	return storage.FileInfo{
+		Key:     key,
+		MIME:    mime.TypeByExtension(path.Ext(key)),
+		Size:    stat.Size(),
+		ModTime: stat.ModTime(),
+	}
+}
+
+// ListFiles enumerates stored files under prefix with cursor-based pagination.
 // A non-positive limit means 1000. prefix is a plain string prefix of the key
 // (a leading "/" is ignored), not a directory boundary.
 // It implements storage.FileLister by walking the root directory; keys use
-// forward slashes and are returned in lexical order. The cursor is exclusive:
+// forward slashes and files are returned in lexical order of their keys. The cursor is exclusive:
 // pass the previous next value to resume after the last returned key.
 //
 // Every call walks the directories that can hold keys under prefix (others are
 // skipped) and sorts all matching keys before applying the cursor, so a page
-// costs O(matching files) rather than O(limit). That is acceptable for the
+// costs O(matching files) rather than O(limit); only the files of the page are
+// statted. That is acceptable for the
 // local driver's development and small-deployment use, but it does not scale
 // the way the object-store drivers' native listings do.
 // Symlinks are skipped: the walk only reports regular files, even though a
 // symlink to one inside the root remains readable through DownloadFile.
-func (c *Client) ListFiles(ctx context.Context, prefix, cursor string, limit int) ([]string, string, error) {
+func (c *Client) ListFiles(ctx context.Context, prefix, cursor string, limit int) ([]storage.FileInfo, string, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -410,20 +417,28 @@ func (c *Client) ListFiles(ctx context.Context, prefix, cursor string, limit int
 	}
 	sort.Strings(all)
 
-	keys := make([]string, 0, min(limit, len(all)))
+	files := make([]storage.FileInfo, 0, min(limit, len(all)))
 	next := ""
 	for _, key := range all {
 		if cursor != "" && key <= cursor {
 			continue
 		}
-		if len(keys) >= limit {
+		if len(files) >= limit {
 			// At least one key remains beyond the page; expose a resume cursor.
-			next = keys[len(keys)-1]
+			next = files[len(files)-1].Key
 			break
 		}
-		keys = append(keys, key)
+		stat, err := os.Lstat(filepath.Join(rootDir, filepath.FromSlash(key)))
+		if err != nil {
+			// Deleted since the walk.
+			if isMissing(err) {
+				continue
+			}
+			return nil, "", err
+		}
+		files = append(files, fileInfo(key, stat))
 	}
-	return keys, next, nil
+	return files, next, nil
 }
 
 // DownloadFile retrieves a file from local filesystem storage.

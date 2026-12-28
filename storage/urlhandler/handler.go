@@ -77,15 +77,14 @@ func NewHandler(public string) (*Handler, error) {
 // returned unchanged. It returns "" for an empty key, for a key containing a
 // ".." segment or a NUL byte (a key storage.NormalizeKey rejects). Other keys
 // are put in normalized form first, so "a/./b" and "a//b" give the URL of
-// "a/b". The handler ignores params.
-func (n *Handler) GenerateURL(key string, params ...url.Values) string {
+// "a/b".
+func (n *Handler) GenerateURL(key string) string {
 	return n.generateURL(key)
 }
 
 // GenerateURLs creates public URLs for multiple storage keys in batch, with
 // the same rules as GenerateURL; the result has one entry per key in order.
-// The handler ignores params.
-func (n *Handler) GenerateURLs(keys []string, params ...url.Values) []string {
+func (n *Handler) GenerateURLs(keys []string) []string {
 	urls := make([]string, len(keys))
 	for i, key := range keys {
 		urls[i] = n.generateURL(key)
