@@ -37,14 +37,14 @@ Sphere is not meant to replace Go's standard toolchain, Makefiles, Buf, Docker, 
 - [**`sphere-cli`**](https://github.com/go-sphere/sphere-cli) - A small bootstrap tool for creating projects, listing templates, and doing simple generation helpers.
 - [**`sphere-layout`**](https://github.com/go-sphere/sphere-layout) - Default template using Ent, net/http (`stdx`), [Silk](https://github.com/wireinject/silk) (lightweight Wire alternative), Buf, Swagger, and TypeScript client generation.
 - [**`sphere-simple-layout`**](https://github.com/go-sphere/sphere-simple-layout) - Smaller template for lightweight services.
-- [**`sphere-bun-layout`**](https://github.com/go-sphere/sphere-bun-layout) - Template using Bun instead of Ent.
+- [**`sphere-orm-layout`**](https://github.com/go-sphere/sphere-orm-layout) - Template using [protent](https://github.com/go-sphere/protent) instead of Ent: tables are proto messages.
 - [**`sphere-telegram-layout`**](https://github.com/go-sphere/sphere-telegram-layout) - Template with a Telegram Bot transport example using Ent and net/http (`stdx`).
 
 ## What Sphere Does Not Try To Own
 
 - Build orchestration: use the template Makefile and normal Go commands.
 - Deployment orchestration: use Docker, Compose, Kubernetes, Helm, CI/CD, or your existing platform directly.
-- Database modeling: Ent and Bun templates are provided, but Sphere does not require either ORM.
+- Database modeling: Ent and protent templates are provided, but Sphere requires neither.
 - Full-stack platform behavior: the CLI is intentionally not a replacement for Make, Buf, Docker, or Kubernetes tooling.
 - Runtime lock-in: HTTP routers, persistence, queues, storage, and observability should remain replaceable.
 
