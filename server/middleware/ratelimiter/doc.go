@@ -1,6 +1,6 @@
 // Package ratelimiter provides httpx middleware that rate limits requests per
 // key with a golang.org/x/time/rate token bucket. Denied requests fail with
-// HTTP 429 "rate limit exceeded".
+// HTTP 429 "rate limit exceeded" and a Retry-After header.
 //
 // [NewRateLimiter] takes a key function and a limiter factory; one limiter is
 // created per key on first use and kept in an in-process cache for the TTL the

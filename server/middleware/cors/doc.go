@@ -24,8 +24,10 @@
 //
 // # Behavior
 //
-//   - Every OPTIONS request is answered with 204 and the CORS headers; it
-//     never reaches the route handler.
+//   - A preflight (OPTIONS with Origin and Access-Control-Request-Method) is
+//     answered with 204 and the CORS headers; it never reaches the route
+//     handler. Any other OPTIONS request goes to the router, which answers 405
+//     or 404 when no OPTIONS route matches.
 //   - With no WithAllowOrigins option no origin matches, so browsers block
 //     cross-origin reads. "*" allows any origin; patterns such as
 //     "https://*.example.com" or a bare host ("app.example.com") echo the

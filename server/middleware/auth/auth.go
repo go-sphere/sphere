@@ -2,9 +2,11 @@ package auth
 
 import (
 	"errors"
+	"net/http"
 	"strings"
 
 	"github.com/go-sphere/httpx"
+	"github.com/go-sphere/sphere/log"
 	"github.com/go-sphere/sphere/server/auth/authorizer"
 )
 
@@ -104,6 +106,16 @@ func WithHeaderLoader(header string) Option {
 }
 
 // WithCookieLoader loads the token from the named cookie. A missing cookie is an error.
+//
+// A browser sends the cookie with requests other sites start, and a JSON body is
+// no protection: BindJSON does not look at the Content-Type, so a plain HTML form
+// can post one without a CORS preflight. Set the cookie with SameSite, and refuse
+// cross-origin writes in front of the routes that use it:
+//
+//	guard := http.NewCrossOriginProtection()
+//	router.Use(stdx.AdaptStdMiddleware(guard.Handler))
+//
+// A frontend on another origin has to be named with guard.AddTrustedOrigin.
 func WithCookieLoader(cookieName string) Option {
 	return WithLoader(func(ctx httpx.Context) (string, error) {
 		return ctx.Cookie(cookieName)
@@ -146,6 +158,9 @@ func WithPrefixTransform(prefix string) Option {
 // When set to false, authentication errors are ignored and the request continues.
 // Requests with a valid token still get auth data; others continue without it, so
 // handlers must check for it (authorizer.ContextUtils reports NeedLoginError).
+// An ignored error with a 5xx status, such as a session store that is down, is
+// attached to the request context as the log attr "auth_error", so the access
+// log shows why the caller became a guest.
 // The default is true.
 func WithAbortOnError(abort bool) Option {
 	return func(opts *options) {
@@ -167,6 +182,15 @@ func unauthorizedError(err error) error {
 	return httpx.UnauthorizedError(err)
 }
 
+// noteServerFailure attaches err to the log attrs of the request when it carries
+// a 5xx status. Anonymous callers and bad tokens are expected where
+// authentication is optional; an outage is not, and nothing else would show it.
+func noteServerFailure(ctx httpx.Context, err error) {
+	if statusErr, ok := errors.AsType[httpx.StatusError](err); ok && statusErr.GetStatus() >= http.StatusInternalServerError {
+		ctx.SetContext(log.ContextWithAttrs(ctx.Context(), log.String("auth_error", err.Error())))
+	}
+}
+
 // NewAuthMiddleware parses a request token with parser and stores authorizer.Data on the context.
 //
 // For each request it loads the token (Authorization header by default), applies
@@ -179,7 +203,8 @@ func unauthorizedError(err error) error {
 // GetRoles errors leave those fields empty instead.
 //
 // With WithAbortOnError(false), every failure is ignored and the request
-// continues without auth data. The parser must be safe for concurrent use.
+// continues without auth data; see there for what is logged. The parser must be
+// safe for concurrent use.
 func NewAuthMiddleware[T authorizer.UID, C authorizer.Claims[T]](parser authorizer.Parser[T, C], options ...Option) httpx.Middleware {
 	opts := newOptions(options...)
 	return func(next httpx.Handler) httpx.Handler {
@@ -189,11 +214,14 @@ func NewAuthMiddleware[T authorizer.UID, C authorizer.Claims[T]](parser authoriz
 				if opts.abortOnError {
 					return unauthorizedError(err)
 				}
+				noteServerFailure(ctx, err)
 				return next(ctx)
 			}
-			err = parserToken(ctx, token, opts.transform, parser)
-			if err != nil && opts.abortOnError {
-				return unauthorizedError(err)
+			if err = parserToken(ctx, token, opts.transform, parser); err != nil {
+				if opts.abortOnError {
+					return unauthorizedError(err)
+				}
+				noteServerFailure(ctx, err)
 			}
 			return next(ctx)
 		}

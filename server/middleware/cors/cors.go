@@ -93,8 +93,10 @@ var ErrWildcardWithCredentials = errors.New("cors: \"*\" cannot be combined with
 // surfaces at startup rather than becoming a runtime hole.
 //
 // Options are applied in order (nil options are skipped) and copied at
-// construction. Every OPTIONS request is answered with 204 without calling
-// the next handler; other requests get the CORS headers and continue.
+// construction. A preflight, which is an OPTIONS request with Origin and
+// Access-Control-Request-Method, is answered with 204 without calling the next
+// handler, whether or not a route matches it. Every other request, a plain
+// OPTIONS included, gets the CORS headers and continues.
 func NewCORS(options ...Option) (httpx.Middleware, error) {
 	cfg := newConfig(options...)
 	if cfg.allowCredentials && cfg.hasUnboundedWildcardOrigin() {
@@ -117,6 +119,7 @@ func NewCORS(options ...Option) (httpx.Middleware, error) {
 			preflight := cfg.apply(
 				ctx.Method(),
 				ctx.Header("Origin"),
+				ctx.Header("Access-Control-Request-Method"),
 				ctx.Header("Access-Control-Request-Headers"),
 				setHeader,
 			)
@@ -222,11 +225,11 @@ func (c *config) compile() {
 // apply sets the CORS headers for one request and reports whether it is a
 // preflight. A request whose origin is not allowed gets no CORS headers except
 // Vary: their absence is the refusal. The preflight-only headers (methods,
-// request headers, max age) go on OPTIONS responses and Expose-Headers on the
+// request headers, max age) go on preflight responses and Expose-Headers on the
 // actual response, which is where a browser reads each.
-func (c *config) apply(method, origin, reqHeaders string, setHeader func(string, string)) bool {
+func (c *config) apply(method, origin, reqMethod, reqHeaders string, setHeader func(string, string)) bool {
 	allowedOrigin := c.resolveOrigin(origin)
-	preflight := method == http.MethodOptions
+	preflight := method == http.MethodOptions && origin != "" && reqMethod != ""
 	if !c.anyOrigin {
 		// Vary must be set even when the origin misses or is absent: the
 		// response for this URL still varies on Origin, and a shared cache

@@ -195,6 +195,12 @@ changelog" below points at the ones most likely to surprise an upgrade.
   request context. It is cooperative: nothing interrupts the handler, and an
   error returned after the deadline renders as 504 unless it carries an
   explicit status.
+- `ratelimiter`: a 429 carries `Retry-After`, the seconds until the next token,
+  unless the limiter has no burst or no refill. For a frontend on another origin,
+  add it to `cors.WithExposeHeaders`.
+- `auth`: with `WithAbortOnError(false)`, an ignored error with a 5xx status is in
+  the access log as `auth_error`. A session store that was down used to turn
+  callers into guests without a trace.
 - `logger.New(lg, opts...)` with `logger.WithoutQuery` and
   `logger.WithQueryKeys`, to keep query strings, or all but named parameters,
   out of the access log. `logger.Log(lg)` is unchanged and still logs the raw
@@ -257,6 +263,10 @@ changelog" below points at the ones most likely to surprise an upgrade.
   `application/octet-stream` rather than letting net/http sniff the body;
   `s3.GenerateUploadAuth` clamps the presign TTL to what S3 accepts (one
   second to seven days).
+- `cors` answers only preflights: `OPTIONS` requests with `Origin` and
+  `Access-Control-Request-Method`. It used to answer every `OPTIONS` request with
+  204, so an `OPTIONS` route of the application never ran. A plain `OPTIONS`
+  request now reaches its route, or gets 405 or 404.
 - `cors`: a list that contains `"*"` answers every request with the literal
   `*`, whatever else it lists; it used to echo a listed origin without a
   `Vary: Origin`.

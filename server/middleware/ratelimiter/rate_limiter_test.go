@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -14,8 +15,10 @@ import (
 
 	"github.com/go-sphere/httpx"
 	"github.com/go-sphere/httpx/httpxmock"
+	"github.com/go-sphere/httpx/stdx"
 	"github.com/go-sphere/sphere/cache"
 	"github.com/go-sphere/sphere/cache/mcache"
+	"github.com/go-sphere/sphere/server/httpz"
 	"golang.org/x/time/rate"
 )
 
@@ -61,6 +64,52 @@ func TestNewRateLimiter(t *testing.T) {
 	}
 	if next.Called() {
 		t.Fatal("rate limited request must not proceed down the chain")
+	}
+}
+
+// TestRateLimiter_RetryAfter pins that a denied client learns how long to wait
+// for the next token, in whole seconds rounded up, and that the header is left
+// out where waiting does not help.
+func TestRateLimiter_RetryAfter(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		engine := stdx.New(stdx.WithErrorHandler(httpz.AbortWithJsonError))
+		engine.Use(NewRateLimiterByClientIP(3*time.Second, 2, time.Hour))
+		engine.Group("").GET("/", func(ctx httpx.Context) error { return ctx.NoContent(http.StatusNoContent) })
+		get := func(wantStatus int, wantRetryAfter string) {
+			t.Helper()
+			rec := httptest.NewRecorder()
+			engine.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+			if got := rec.Header().Get("Retry-After"); rec.Code != wantStatus || got != wantRetryAfter {
+				t.Errorf("status = %d, Retry-After = %q, want %d, %q", rec.Code, got, wantStatus, wantRetryAfter)
+			}
+		}
+		get(http.StatusNoContent, "")
+		get(http.StatusNoContent, "")
+		get(http.StatusTooManyRequests, "3")
+		time.Sleep(1500 * time.Millisecond)
+		get(http.StatusTooManyRequests, "2")
+		time.Sleep(1500 * time.Millisecond)
+		get(http.StatusNoContent, "")
+	})
+
+	for name, limiter := range map[string]*rate.Limiter{
+		"no burst":  rate.NewLimiter(1, 0),
+		"no refill": rate.NewLimiter(0, 1),
+	} {
+		limiter.Allow() // spends the only token of "no refill"
+		mw := NewRateLimiter(
+			func(httpx.Context) string { return "key" },
+			func(httpx.Context) (*rate.Limiter, time.Duration) { return limiter, time.Minute },
+		)
+		ctx := httpxmock.New(nil)
+		if err := httpxmock.Run(ctx, nil, mw); err == nil {
+			t.Errorf("%s: request was allowed", name)
+		}
+		if got := ctx.ResponseHeader("Retry-After"); got != "" {
+			t.Errorf("%s: Retry-After = %q, want none", name, got)
+		}
 	}
 }
 

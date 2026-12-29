@@ -9,6 +9,7 @@ import (
 
 	"github.com/go-sphere/httpx"
 	"github.com/go-sphere/httpx/httpxmock"
+	"github.com/go-sphere/sphere/log"
 	"github.com/go-sphere/sphere/server/auth/authorizer"
 )
 
@@ -266,6 +267,50 @@ func TestAuthLoaderErrorWithoutAbortSkipsParser(t *testing.T) {
 	}
 	if parserCalled {
 		t.Fatal("parserToken should not be called when loader fails with abortOnError=false")
+	}
+}
+
+// TestIgnoredServerFailureIsLogged pins that optional authentication does not hide
+// an outage: the request goes on as a guest, and what is written with its
+// context, the access log included, says why.
+func TestIgnoredServerFailureIsLogged(t *testing.T) {
+	t.Parallel()
+
+	outage := httpx.InternalServerError(errors.New("redis: connection refused"))
+	for name, tc := range map[string]struct {
+		loadErr  error
+		parseErr error
+		want     bool
+	}{
+		"5xx from the parser":   {parseErr: outage, want: true},
+		"5xx from the loader":   {loadErr: outage, want: true},
+		"403 from the parser":   {parseErr: httpx.NewWithStatus(http.StatusForbidden, "account suspended")},
+		"error without status":  {parseErr: errors.New("bad token")},
+		"valid token, no error": {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			mw := NewAuthMiddleware(
+				authorizer.ParserFunc[int64, stubClaims](func(context.Context, string) (stubClaims, error) {
+					return stubClaims{uid: 1}, tc.parseErr
+				}),
+				WithLoader(func(httpx.Context) (string, error) { return "token", tc.loadErr }),
+				WithAbortOnError(false),
+			)
+			ctx := httpxmock.New(nil)
+			next := &httpxmock.Handler{}
+			if err := httpxmock.Run(ctx, next.Handle, mw); err != nil {
+				t.Fatalf("mw error = %v, want nil", err)
+			}
+			if !next.Called() {
+				t.Fatal("the chain did not continue")
+			}
+			attrs := log.AttrsFromContext(ctx.Context())
+			got := slices.ContainsFunc(attrs, func(a log.Attr) bool { return a.Key == "auth_error" })
+			if got != tc.want {
+				t.Fatalf("auth_error logged = %t, want %t (attrs %v)", got, tc.want, attrs)
+			}
+		})
 	}
 }
 

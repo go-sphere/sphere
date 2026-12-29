@@ -37,6 +37,10 @@ func ExampleNewCORS() {
 	send := func(method, origin string) {
 		req := httptest.NewRequest(method, "/data", nil)
 		req.Header.Set("Origin", origin)
+		if method == http.MethodOptions {
+			// Without it the request is not a preflight and goes to the router.
+			req.Header.Set("Access-Control-Request-Method", http.MethodGet)
+		}
 		resp, err := tr.Do(req)
 		if err != nil {
 			fmt.Println("request:", err)

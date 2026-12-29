@@ -3,6 +3,7 @@ package cors
 import (
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/go-sphere/httpx"
 	"github.com/go-sphere/httpx/httpxmock"
+	"github.com/go-sphere/httpx/stdx"
 )
 
 func TestResolveOriginWildcard(t *testing.T) {
@@ -122,6 +124,7 @@ func TestCORS_OptionsPreflight(t *testing.T) {
 
 	ctx := newRequestContext(http.MethodOptions, map[string]string{
 		"Origin":                         "https://example.com",
+		"Access-Control-Request-Method":  http.MethodPut,
 		"Access-Control-Request-Headers": "X-Custom-Header",
 	})
 
@@ -210,8 +213,9 @@ func TestCORS_NoOriginGetsNoCORSHeaders(t *testing.T) {
 		t.Fatalf("NewCORS: %v", err)
 	}
 	for name, headers := range map[string]map[string]string{
-		"no origin":       {},
-		"unlisted origin": {"Origin": "https://evil.test"},
+		"no origin":                 {},
+		"unlisted origin":           {"Origin": "https://evil.test"},
+		"unlisted origin preflight": {"Origin": "https://evil.test", "Access-Control-Request-Method": http.MethodGet},
 	} {
 		for _, method := range []string{http.MethodGet, http.MethodOptions} {
 			ctx := newRequestContext(method, headers)
@@ -242,7 +246,10 @@ func TestCORS_OriginListBoundaries(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewCORS: %v", err)
 	}
-	ctx := newRequestContext(http.MethodOptions, map[string]string{"Origin": "https://a.example"})
+	ctx := newRequestContext(http.MethodOptions, map[string]string{
+		"Origin":                        "https://a.example",
+		"Access-Control-Request-Method": http.MethodGet,
+	})
 	if err := httpxmock.Run(ctx, (&httpxmock.Handler{}).Handle, mw); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
@@ -265,6 +272,55 @@ func TestCORS_OriginListBoundaries(t *testing.T) {
 	}
 }
 
+// TestCORS_OnlyPreflightsAreAnswered pins that an OPTIONS request that is not a
+// preflight reaches the router: the middleware used to answer all of them, so
+// an OPTIONS route never ran and an unknown path answered 204.
+func TestCORS_OnlyPreflightsAreAnswered(t *testing.T) {
+	t.Parallel()
+
+	mw, err := NewCORS(WithAllowOrigins("https://example.com"), WithExposeHeaders("X-Trace-Id"))
+	if err != nil {
+		t.Fatalf("NewCORS: %v", err)
+	}
+	engine := stdx.New()
+	engine.Use(mw)
+	router := engine.Group("")
+	router.OPTIONS("/own", func(ctx httpx.Context) error { return ctx.Text(http.StatusOK, "own") })
+	router.GET("/get", func(ctx httpx.Context) error { return ctx.Text(http.StatusOK, "get") })
+
+	const origin, requestMethod = "Origin", "Access-Control-Request-Method"
+	for _, tt := range []struct {
+		name        string
+		path        string
+		headers     map[string]string
+		status      int
+		allowOrigin string
+	}{
+		{"own route", "/own", nil, http.StatusOK, ""},
+		{"no OPTIONS route", "/get", nil, http.StatusMethodNotAllowed, ""},
+		{"unknown path", "/nope", nil, http.StatusNotFound, ""},
+		{"cross-origin OPTIONS", "/own", map[string]string{origin: "https://example.com"}, http.StatusOK, "https://example.com"},
+		{"request method without origin", "/own", map[string]string{requestMethod: http.MethodGet}, http.StatusOK, ""},
+		{"preflight", "/own", map[string]string{origin: "https://example.com", requestMethod: http.MethodGet}, http.StatusNoContent, "https://example.com"},
+		{"preflight for an unknown path", "/nope", map[string]string{origin: "https://example.com", requestMethod: http.MethodGet}, http.StatusNoContent, "https://example.com"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodOptions, tt.path, nil)
+			for key, value := range tt.headers {
+				req.Header.Set(key, value)
+			}
+			rec := httptest.NewRecorder()
+			engine.ServeHTTP(rec, req)
+			if rec.Code != tt.status {
+				t.Errorf("status = %d, want %d", rec.Code, tt.status)
+			}
+			if got := rec.Header().Get("Access-Control-Allow-Origin"); got != tt.allowOrigin {
+				t.Errorf("Allow-Origin = %q, want %q", got, tt.allowOrigin)
+			}
+		})
+	}
+}
+
 func TestCORS_RequestHeadersFallback(t *testing.T) {
 	t.Parallel()
 
@@ -276,6 +332,7 @@ func TestCORS_RequestHeadersFallback(t *testing.T) {
 	// 1. When request provides Access-Control-Request-Headers
 	ctx1 := newRequestContext(http.MethodOptions, map[string]string{
 		"Origin":                         "https://example.com",
+		"Access-Control-Request-Method":  http.MethodGet,
 		"Access-Control-Request-Headers": "X-Custom-1,X-Custom-2",
 	})
 	next := &httpxmock.Handler{}
@@ -288,7 +345,8 @@ func TestCORS_RequestHeadersFallback(t *testing.T) {
 
 	// 2. When no request headers provided, fallback to defaultAllowHeaders
 	ctx2 := newRequestContext(http.MethodOptions, map[string]string{
-		"Origin": "https://example.com",
+		"Origin":                        "https://example.com",
+		"Access-Control-Request-Method": http.MethodGet,
 	})
 	if err := httpxmock.Run(ctx2, next.Handle, mw); err != nil {
 		t.Fatalf("Run: %v", err)
@@ -374,6 +432,7 @@ func TestCORS_RejectsSpoofedOriginsAndEmitsVaryRequestHeaders(t *testing.T) {
 	// Echoing Access-Control-Request-Headers must include Vary: Access-Control-Request-Headers.
 	echoCtx := newRequestContext(http.MethodOptions, map[string]string{
 		"Origin":                         "https://app.example.com",
+		"Access-Control-Request-Method":  http.MethodGet,
 		"Access-Control-Request-Headers": "X-Foo, Authorization",
 	})
 	if err := httpxmock.Run(echoCtx, (&httpxmock.Handler{}).Handle, mw); err != nil {
@@ -442,7 +501,10 @@ func TestCORSEmptyMethodListAdvertisesOptions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx := newRequestContext(http.MethodOptions, map[string]string{"Origin": "https://app.example.com"})
+	ctx := newRequestContext(http.MethodOptions, map[string]string{
+		"Origin":                        "https://app.example.com",
+		"Access-Control-Request-Method": http.MethodGet,
+	})
 	if err := httpxmock.Run(ctx, func(httpx.Context) error { return nil }, mw); err != nil {
 		t.Fatal(err)
 	}

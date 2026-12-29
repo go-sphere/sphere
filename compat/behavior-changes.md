@@ -179,6 +179,17 @@ a `Content-Length` used to be stored completely before it was refused. The answe
 is still 413; a file within the limit whose other form fields take more than the
 extra 1 MiB is now refused as well.
 
+### CORS answers only preflights
+
+Contract test: `TestCORS_OnlyPreflightsAreAnswered` (`server/middleware/cors`).
+
+`cors.NewCORS` answers an `OPTIONS` request with 204 only when it carries
+`Origin` and `Access-Control-Request-Method`, as every browser preflight does. It
+used to answer all of them, which hid `OPTIONS` routes and answered 204 for paths
+that do not exist. A plain `OPTIONS` request now gets what the router gives it: its
+route, 405 or 404. A health check or script that relied on the 204 has to send
+both headers, or use another method.
+
 ### CORS refuses credentials with a wildcard that ends the host
 
 Contract test: `TestNewCORSRejectsTrailingHostWildcardWithCredentials` (`server/middleware/cors`).

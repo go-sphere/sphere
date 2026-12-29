@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"net/netip"
+	"strconv"
 	"sync/atomic"
 	"time"
 
@@ -107,6 +109,11 @@ func (o *options) cacheCtx(ctx context.Context) (context.Context, context.Cancel
 // with HTTP 429; a cache read or write failure fails it with HTTP 500. The
 // middleware never closes the cache.
 //
+// The 429 carries Retry-After, the seconds until the next token rounded up,
+// unless waiting does not help: a limiter with no burst or no refill. A browser
+// shows the header to a cross-origin page only when CORS exposes it
+// (cors.WithExposeHeaders).
+//
 // createLimiter must not return a limiter whose Limit and Burst are both zero:
 // it cannot be told apart from a limiter corrupted by a codec-backed cache (see
 // WithCache), so every request for its key fails with HTTP 500. To reject all
@@ -182,6 +189,11 @@ func NewRateLimiter(key func(httpx.Context) string, createLimiter func(httpx.Con
 						"ratelimiter: cache returned a zero limiter for key %q: "+
 							"rate.Limiter is not serializable, use an in-process cache",
 						k))
+				}
+				if limit := limiter.Limit(); limit > 0 && limiter.Burst() > 0 {
+					wait := (1 - limiter.Tokens()) / float64(limit)
+					// Another request may have seen the bucket refill since Allow.
+					ctx.SetHeader("Retry-After", strconv.FormatFloat(max(math.Ceil(wait), 1), 'f', 0, 64))
 				}
 				return httpx.NewWithStatus(http.StatusTooManyRequests, "rate limit exceeded")
 			}
