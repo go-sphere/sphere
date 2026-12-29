@@ -174,6 +174,12 @@ changelog" below points at the ones most likely to surprise an upgrade.
 - `log.NewSlogHandler(backend)`: an `slog.Handler` that writes records to any
   `log.Backend` as the Context methods of a `Logger` do, with the attrs of the
   request context.
+- `server/auth/oauth`: sign-in with GitHub or any OpenID Connect provider, by
+  authorization code with PKCE. It says who the user is and the application
+  issues its own token. The server keeps nothing between the two steps: a secret
+  in the browser ties the callback to the sign-in that started it. New
+  dependencies are `coreos/go-oidc` and `golang.org/x/oauth2`, which only
+  programs that import the package compile in.
 - `utils/netguard`: `netguard.DenyPrivate` is a `net.Dialer` `Control` function
   that refuses connections to addresses outside the public internet, for clients
   that request user-supplied URLs such as webhooks (SSRF). It checks the address

@@ -25,6 +25,7 @@ Sphere is not meant to replace Go's standard toolchain, Makefiles, Buf, Docker, 
 
 - [**`httpx`**](https://github.com/go-sphere/httpx) - A small HTTP adapter contract with a net/http engine (`stdx`, the default) and Gin, Fiber, Echo, and Hertz adapters.
 - **`server/httpz`** - Response envelopes and handler wrappers on top of `httpx`.
+- **`server/auth`** - JWTs, role tables, and sign-in with GitHub or any OpenID Connect provider.
 - **`server/middleware`** - Common middleware such as auth, CORS, request deadlines, logger, online tracking, rate limiting, request ID, telemetry (tracing and metrics), and middleware selectors, plus `server/middleware/stack` (standard middleware order) and `server/ops` (healthz and opt-in pprof on a separate listener).
 - **`cache`**, **`storage`** - Interfaces and default adapters for common service infrastructure.
 - **`log`** and **`log/logbuffer`** - Backend-agnostic logging plus a cursor-addressable in-memory tail for realtime delivery.
